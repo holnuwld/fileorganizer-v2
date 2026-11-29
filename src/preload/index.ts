@@ -123,7 +123,7 @@ export type CustomElectronAPI = {
   cycleTagTypeOnFiles: (
     files: FileEntry[],
     typeId: string
-  ) => Promise<{ appliedTag: Tag | null; updatedPaths: string[] }>
+  ) => Promise<{ appliedTag: Tag | null; updatedPaths: string[]; clearedType?: boolean }>
   restoreFileTagsSnapshot: (entries: { file: FileEntry; tagIds: string[] }[]) => Promise<boolean>
   saveTagSlots: (slots: Record<number, string | null>) => Promise<Record<number, string | null>>
   saveTagSlotPreset: (name: string, slots: Record<number, string | null>) => Promise<TagSlotPreset>
@@ -149,7 +149,7 @@ export type CustomElectronAPI = {
     filePath: string,
     bookmarkId: string,
     typeId: string
-  ) => Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null }>
+  ) => Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null; clearedType?: boolean }>
   setBookmarkTags: (
     filePath: string,
     bookmarkId: string,

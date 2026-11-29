@@ -227,9 +227,16 @@ export const TagPanel: React.FC = () => {
       if (bmRaw) {
         try {
           const parsed = JSON.parse(bmRaw)
-          if (parsed?.filePath && parsed?.bookmarkId && tagPanelTab === 'bookmark') {
-            await applyTagToBookmark(parsed.filePath, parsed.bookmarkId, tagId, 'add')
-            showToast(`북마크에 '${tagName}' 태그를 적용했습니다.`)
+          const bmItems: { filePath: string; bookmarkId: string }[] = Array.isArray(parsed?.items)
+            ? parsed.items.filter((it: { filePath?: string; bookmarkId?: string }) => it?.filePath && it?.bookmarkId)
+            : parsed?.filePath && parsed?.bookmarkId
+              ? [{ filePath: parsed.filePath, bookmarkId: parsed.bookmarkId }]
+              : []
+          if (bmItems.length > 0 && tagPanelTab === 'bookmark') {
+            for (const item of bmItems) {
+              await applyTagToBookmark(item.filePath, item.bookmarkId, tagId, 'add')
+            }
+            showToast(`${bmItems.length}개 북마크에 '${tagName}' 태그를 적용했습니다.`)
           }
         } catch {
           // ignore malformed bookmark drag payload

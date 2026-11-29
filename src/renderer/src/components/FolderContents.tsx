@@ -25,12 +25,23 @@ import {
   Shuffle,
   SkipForward
 } from 'lucide-react'
-import { useExplorerStore, SortColumn } from '../store/useExplorerStore'
+import { useExplorerStore, SortColumn, getEntrySelectionKey } from '../store/useExplorerStore'
 import { useTagStore, normalizePathKey } from '../store/useTagStore'
 import { useSettingsStore } from '../store/useSettingsStore'
 import { FileEntry } from '../types'
 
 import { VideoThumbnail } from './VideoThumbnail'
+
+function formatDuration(sec: number): string {
+  if (isNaN(sec) || sec < 0) return '00:00'
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = Math.floor(sec % 60)
+  if (h > 0) {
+    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
+  }
+  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
+}
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B'
@@ -72,6 +83,8 @@ export const FolderContents: React.FC = () => {
     clearSelection,
     clipboard,
     selectFile,
+    setSelectionKeys,
+    commitMarqueeSelection,
     exitVirtualViewAndReloadFolder,
     isLoadingFiles,
     loadProgress,
@@ -104,6 +117,9 @@ export const FolderContents: React.FC = () => {
     clearTagFilters,
     applyTagToFiles,
     clearTagsFromFiles,
+    applyTagToBookmark,
+    clearTagsFromBookmarks,
+    deleteBookmark,
     toggleRandomPlay,
     playNextRandom,
     setRandomRangeBookmarksOnly,
@@ -120,6 +136,13 @@ export const FolderContents: React.FC = () => {
   const thumbnailSize = activeTab?.thumbnailSize || 120
 
   const containerRef = useRef<HTMLDivElement>(null)
+  const didMarqueeDragRef = useRef(false)
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
   const [isEditingPath, setIsEditingPath] = useState(false)
   const [pathInputValue, setPathInputValue] = useState('')
   const pathInputRef = useRef<HTMLInputElement>(null)
@@ -284,20 +307,218 @@ export const FolderContents: React.FC = () => {
   const handleFileContextMenu = (e: React.MouseEvent, file: FileEntry, idx: number) => {
     e.preventDefault()
     e.stopPropagation()
-    if (!selectedFilePaths.has(file.path)) {
+    const key = getEntrySelectionKey(file)
+    if (!selectedFilePaths.has(key)) {
       selectFile(idx)
     }
     setFileContextMenu({ x: e.clientX, y: e.clientY, file })
   }
 
   const getContextTargetFiles = (clickedFile: FileEntry): FileEntry[] => {
-    const selected = files.filter((f) => selectedFilePaths.has(f.path))
-    return selected.length > 0 ? selected : [clickedFile]
+    const selected = files.filter((f) => selectedFilePaths.has(getEntrySelectionKey(f)))
+    const raw = selected.length > 0 ? selected : [clickedFile]
+    const seen = new Set<string>()
+    return raw.filter((f) => {
+      const k = normalizePathKey(f.path)
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
   }
 
   const getFileTagObjects = (filePath: string) => {
     const ids = fileTags[normalizePathKey(filePath)] || []
-    return ids.map((id) => tagMap.get(id)).filter((t): t is NonNullable<typeof t> => Boolean(t))
+    return ids
+      .map((id) => tagMap.get(id))
+      .filter((t): t is NonNullable<typeof t> => Boolean(t))
+      .sort((a, b) => {
+        const orderA = typeMap.get(a.typeId)?.order ?? 999
+        const orderB = typeMap.get(b.typeId)?.order ?? 999
+        if (orderA !== orderB) return orderA - orderB
+        return (a.order ?? a.createdAt) - (b.order ?? b.createdAt)
+      })
+  }
+
+  const getEntryTagObjects = (entry: FileEntry) => {
+    if (viewSource === 'bookmarks' && entry.bookmarkId) {
+      const bmList = bookmarks[normalizePathKey(entry.path)] || []
+      const bm = bmList.find((b) => b.id === entry.bookmarkId)
+      const ids = bm?.tagIds || []
+      return ids
+        .map((id) => tagMap.get(id))
+        .filter((t): t is NonNullable<typeof t> => Boolean(t))
+        .sort((a, b) => {
+          const orderA = typeMap.get(a.typeId)?.order ?? 999
+          const orderB = typeMap.get(b.typeId)?.order ?? 999
+          if (orderA !== orderB) return orderA - orderB
+          return (a.order ?? a.createdAt) - (b.order ?? b.createdAt)
+        })
+    }
+    return getFileTagObjects(entry.path)
+  }
+
+  const getBookmarkRangeText = (entry: FileEntry): string => {
+    const start = formatDuration(entry.bookmarkStartTime ?? 0)
+    if (entry.bookmarkEndTime !== undefined && entry.bookmarkEndTime > (entry.bookmarkStartTime ?? 0)) {
+      return `${start}~${formatDuration(entry.bookmarkEndTime)}`
+    }
+    return start
+  }
+
+  const buildDragTransfer = (e: React.DragEvent, file: FileEntry) => {
+    if (viewSource === 'bookmarks' && file.bookmarkId) {
+      const selectedBms = files.filter(
+        (f) => f.bookmarkId && selectedFilePaths.has(getEntrySelectionKey(f))
+      )
+      const bmPayloadItems = (selectedBms.length > 0 ? selectedBms : [file]).map((f) => ({
+        filePath: f.path,
+        bookmarkId: f.bookmarkId!
+      }))
+      e.dataTransfer.setData('text/plain', file.path)
+      e.dataTransfer.setData(
+        'application/x-fmo-bookmark',
+        JSON.stringify({
+          filePath: file.path,
+          bookmarkId: file.bookmarkId,
+          items: bmPayloadItems
+        })
+      )
+      e.dataTransfer.effectAllowed = 'copy'
+      return
+    }
+
+    const rawSelected = files.filter((f) => selectedFilePaths.has(getEntrySelectionKey(f)))
+    const seen = new Set<string>()
+    const deduped = rawSelected.filter((f) => {
+      const k = normalizePathKey(f.path)
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
+    const dragPayload = deduped.length > 0 ? deduped : [file]
+    e.dataTransfer.setData('text/plain', file.path)
+    e.dataTransfer.setData(
+      'application/json',
+      JSON.stringify({
+        path: file.path,
+        name: file.name,
+        isDirectory: file.isDirectory,
+        items: dragPayload
+      })
+    )
+    e.dataTransfer.effectAllowed = 'copyMove'
+  }
+
+  const handleContainerMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || renamingFile) return
+    const target = e.target as HTMLElement | null
+    if (!target || target.closest('button, input, select, a, thead, [data-drag-item="true"]')) {
+      return
+    }
+    const container = containerRef.current
+    if (!container) return
+
+    const cRect = container.getBoundingClientRect()
+    const startX = e.clientX - cRect.left + container.scrollLeft
+    const startY = e.clientY - cRect.top + container.scrollTop
+    const baseKeys =
+      e.ctrlKey || e.metaKey || e.shiftKey ? new Set(selectedFilePaths) : new Set<string>()
+
+    let isMarqueeActive = false
+    let latestKeys = new Set(baseKeys)
+    let latestHitIdx = -1
+
+    const updateMarqueeHit = (clientX: number, clientY: number) => {
+      const rect = container.getBoundingClientRect()
+      const curX = Math.max(
+        0,
+        Math.min(container.scrollWidth, clientX - rect.left + container.scrollLeft)
+      )
+      const curY = Math.max(
+        0,
+        Math.min(container.scrollHeight, clientY - rect.top + container.scrollTop)
+      )
+
+      const boxLeft = Math.min(startX, curX)
+      const boxTop = Math.min(startY, curY)
+      const boxRight = Math.max(startX, curX)
+      const boxBottom = Math.max(startY, curY)
+
+      setMarqueeRect({
+        left: boxLeft,
+        top: boxTop,
+        width: boxRight - boxLeft,
+        height: boxBottom - boxTop
+      })
+
+      const nextKeys = new Set(baseKeys)
+      let hitIdx = -1
+      const itemEls = container.querySelectorAll<HTMLElement>('[data-index]')
+      const curFiles = useExplorerStore.getState().files
+
+      itemEls.forEach((el) => {
+        const idxAttr = el.getAttribute('data-index')
+        if (idxAttr === null) return
+        const idx = Number(idxAttr)
+        const item = curFiles[idx]
+        if (!item) return
+
+        const elRect = el.getBoundingClientRect()
+        const elLeft = elRect.left - rect.left + container.scrollLeft
+        const elTop = elRect.top - rect.top + container.scrollTop
+        const elRight = elLeft + elRect.width
+        const elBottom = elTop + elRect.height
+
+        const intersects =
+          elLeft <= boxRight && elRight >= boxLeft && elTop <= boxBottom && elBottom >= boxTop
+        if (intersects) {
+          nextKeys.add(getEntrySelectionKey(item))
+          hitIdx = idx
+        }
+      })
+
+      latestKeys = nextKeys
+      latestHitIdx = hitIdx
+      setSelectionKeys(nextKeys)
+    }
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const rect = container.getBoundingClientRect()
+      const dx = moveEvent.clientX - rect.left + container.scrollLeft - startX
+      const dy = moveEvent.clientY - rect.top + container.scrollTop - startY
+
+      if (!isMarqueeActive && Math.hypot(dx, dy) < 5) {
+        return
+      }
+      isMarqueeActive = true
+      didMarqueeDragRef.current = true
+
+      if (moveEvent.clientY < rect.top + 24) {
+        container.scrollTop = Math.max(0, container.scrollTop - 10)
+      } else if (moveEvent.clientY > rect.bottom - 24) {
+        container.scrollTop += 10
+      }
+
+      updateMarqueeHit(moveEvent.clientX, moveEvent.clientY)
+    }
+
+    const handleMouseUp = () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+      setMarqueeRect(null)
+
+      if (isMarqueeActive) {
+        commitMarqueeSelection(latestKeys, latestHitIdx >= 0 ? latestHitIdx : undefined)
+        setTimeout(() => {
+          didMarqueeDragRef.current = false
+        }, 0)
+      } else if (!target.closest('[data-index]') && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+        clearSelection()
+      }
+    }
+
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
   }
 
   const getFileBookmarkCount = (filePath: string) => {
@@ -804,8 +1025,24 @@ export const FolderContents: React.FC = () => {
         )}
       </div>
 
-      {/* 2. Main Contents Body (Details Table vs Thumbnail Grid) */}
-      <div ref={containerRef} className="flex-1 overflow-auto">
+      {/* 2. Main Contents Body (Details Table vs Thumbnail Grid + Marquee Selection) */}
+      <div
+        ref={containerRef}
+        onMouseDown={handleContainerMouseDown}
+        className="flex-1 overflow-auto relative select-none"
+      >
+        {marqueeRect && marqueeRect.width > 2 && marqueeRect.height > 2 && (
+          <div
+            style={{
+              left: marqueeRect.left,
+              top: marqueeRect.top,
+              width: marqueeRect.width,
+              height: marqueeRect.height
+            }}
+            className="absolute pointer-events-none z-30 border border-blue-400 bg-blue-500/20 rounded-xs"
+          />
+        )}
+
         {isLoadingFiles ? (
           <div className="flex flex-col items-center justify-center h-full text-zinc-500 gap-2">
             <RefreshCw className="w-6 h-6 animate-spin text-blue-400" />
@@ -817,6 +1054,11 @@ export const FolderContents: React.FC = () => {
               <>
                 <Trash2 className="w-10 h-10 stroke-[1.2] text-zinc-600" />
                 <span className="text-xs">임시휴지통이 비어 있습니다</span>
+              </>
+            ) : viewSource === 'bookmarks' ? (
+              <>
+                <Star className="w-10 h-10 stroke-[1.2] text-zinc-600" />
+                <span className="text-xs">조건에 일치하는 북마크가 없습니다</span>
               </>
             ) : viewSource === 'tags' ? (
               <>
@@ -832,211 +1074,202 @@ export const FolderContents: React.FC = () => {
           </div>
         ) : viewMode === 'details' ? (
           /* DETAILS VIEW: Sortable Table */
-          <table className="w-full text-left text-xs border-collapse">
-            <thead className="sticky top-0 bg-zinc-900 border-b border-zinc-800 text-zinc-400 select-none z-10">
-              <tr>
-                <th
-                  onClick={() => setSort('name')}
-                  className="py-2 px-3 font-medium cursor-pointer group hover:text-zinc-200 transition"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>이름</span>
-                    {renderSortIcon('name')}
-                  </div>
-                </th>
-                <th
-                  onClick={() => setSort('size')}
-                  className="py-2 px-3 font-medium cursor-pointer group hover:text-zinc-200 transition w-28 text-right"
-                >
-                  <div className="flex items-center justify-end gap-1.5">
-                    <span>크기</span>
-                    {renderSortIcon('size')}
-                  </div>
-                </th>
-                <th
-                  onClick={() => setSort('type')}
-                  className="py-2 px-3 font-medium cursor-pointer group hover:text-zinc-200 transition w-24"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>유형</span>
-                    {renderSortIcon('type')}
-                  </div>
-                </th>
-                <th
-                  onClick={() => setSort('mtime')}
-                  className="py-2 px-3 font-medium cursor-pointer group hover:text-zinc-200 transition w-40"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>수정된 날짜</span>
-                    {renderSortIcon('mtime')}
-                  </div>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-800/40">
-              {files.map((file, idx) => {
-                const isSelected = selectedFilePaths.has(file.path)
-                const isCut =
-                  clipboard?.op === 'cut' && clipboard.files.some((f) => f.path === file.path)
-                const fileTagList = getFileTagObjects(file.path)
-                const bmCount = getFileBookmarkCount(file.path)
-                return (
-                  <tr
-                    key={file.path}
-                    data-index={idx}
-                    draggable
-                    onDragStart={(e) => {
-                      const allSelected = files.filter((f) => selectedFilePaths.has(f.path))
-                      const dragPayload = allSelected.length > 0 ? allSelected : [file]
-                      e.dataTransfer.setData('text/plain', file.path)
-                      e.dataTransfer.setData(
-                        'application/json',
-                        JSON.stringify({
-                          path: file.path,
-                          name: file.name,
-                          isDirectory: file.isDirectory,
-                          items: dragPayload
-                        })
-                      )
-                      e.dataTransfer.effectAllowed = 'copyMove'
-                    }}
-                    onClick={(e) => {
-                      if (e.ctrlKey || e.metaKey) {
-                        selectFile(idx, { toggle: true })
-                      } else if (e.shiftKey) {
-                        selectFile(idx, { range: true })
-                      } else {
-                        selectFile(idx)
-                      }
-                    }}
-                    onDoubleClick={() => handleRowDoubleClick(file)}
-                    onContextMenu={(e) => handleFileContextMenu(e, file, idx)}
-                    className={`cursor-pointer transition select-none ${
-                      isCut ? 'opacity-40' : ''
-                    } ${
-                      isSelected
-                        ? 'bg-blue-600/30 text-blue-100 font-medium'
-                        : 'hover:bg-zinc-800/50 text-zinc-300'
-                    }`}
+          <div className="pb-16 min-h-full">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="sticky top-0 bg-zinc-900 border-b border-zinc-800 text-zinc-400 select-none z-10">
+                <tr>
+                  <th
+                    onClick={() => setSort('name')}
+                    className="py-2 px-3 font-medium cursor-pointer group hover:text-zinc-200 transition"
                   >
-                    <td className="py-1.5 px-3 truncate max-w-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {getFileIcon(file)}
-                        {renamingFile?.path === file.path ? (
-                          <input
-                            ref={renameInputRef}
-                            type="text"
-                            value={renameInputValue}
-                            onChange={(e) => setRenameInputValue(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                handleRenameSubmit()
-                              } else if (e.key === 'Escape') {
-                                cancelRename()
-                              }
-                            }}
-                            onBlur={handleRenameSubmit}
-                            onClick={(e) => e.stopPropagation()}
-                            className="bg-zinc-900 border border-blue-500 rounded px-1.5 py-0.5 text-xs text-white outline-none w-full max-w-sm"
-                          />
-                        ) : (
-                          <span className="truncate">{file.name}</span>
-                        )}
+                    <div className="flex items-center gap-1.5">
+                      <span>{viewSource === 'bookmarks' ? '동영상 / 북마크' : '이름'}</span>
+                      {renderSortIcon('name')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => setSort('size')}
+                    className="py-2 px-3 font-medium cursor-pointer group hover:text-zinc-200 transition w-28 text-right"
+                  >
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>크기</span>
+                      {renderSortIcon('size')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => setSort('type')}
+                    className="py-2 px-3 font-medium cursor-pointer group hover:text-zinc-200 transition w-24"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>유형</span>
+                      {renderSortIcon('type')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => setSort('mtime')}
+                    className="py-2 px-3 font-medium cursor-pointer group hover:text-zinc-200 transition w-40"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>수정된 날짜</span>
+                      {renderSortIcon('mtime')}
+                    </div>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/40">
+                {files.map((file, idx) => {
+                  const entryKey = getEntrySelectionKey(file)
+                  const isSelected = selectedFilePaths.has(entryKey)
+                  const isCut =
+                    clipboard?.op === 'cut' && clipboard.files.some((f) => f.path === file.path)
+                  const entryTagList = getEntryTagObjects(file)
+                  const bmCount = file.bookmarkId ? 0 : getFileBookmarkCount(file.path)
+                  return (
+                    <tr
+                      key={entryKey}
+                      data-index={idx}
+                      onClick={(e) => {
+                        if (didMarqueeDragRef.current) return
+                        if (e.ctrlKey || e.metaKey) {
+                          selectFile(idx, { toggle: true })
+                        } else if (e.shiftKey) {
+                          selectFile(idx, { range: true })
+                        } else {
+                          selectFile(idx)
+                        }
+                      }}
+                      onDoubleClick={() => handleRowDoubleClick(file)}
+                      onContextMenu={(e) => handleFileContextMenu(e, file, idx)}
+                      className={`cursor-pointer transition select-none ${
+                        isCut ? 'opacity-40' : ''
+                      } ${
+                        isSelected
+                          ? 'bg-blue-600/30 text-blue-100 font-medium'
+                          : 'hover:bg-zinc-800/50 text-zinc-300'
+                      }`}
+                    >
+                      <td className="py-1.5 px-3 truncate max-w-xs">
+                        <div
+                          data-drag-item="true"
+                          draggable={renamingFile?.path !== file.path}
+                          onDragStart={(e) => buildDragTransfer(e, file)}
+                          className="flex items-center gap-2 min-w-0 cursor-grab active:cursor-grabbing"
+                        >
+                          {getFileIcon(file)}
+                          {file.bookmarkId && (
+                            <span
+                              title={`북마크 구간: ${getBookmarkRangeText(file)}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-red-500/20 border border-red-500/50 text-red-200 text-[10px] font-mono shrink-0"
+                            >
+                              <Star className="w-2.5 h-2.5 fill-red-400 text-red-400" />
+                              <span>{getBookmarkRangeText(file)}</span>
+                            </span>
+                          )}
+                          {renamingFile?.path === file.path ? (
+                            <input
+                              ref={renameInputRef}
+                              type="text"
+                              value={renameInputValue}
+                              onChange={(e) => setRenameInputValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  handleRenameSubmit()
+                                } else if (e.key === 'Escape') {
+                                  cancelRename()
+                                }
+                              }}
+                              onBlur={handleRenameSubmit}
+                              onClick={(e) => e.stopPropagation()}
+                              className="bg-zinc-900 border border-blue-500 rounded px-1.5 py-0.5 text-xs text-white outline-none w-full max-w-sm"
+                            />
+                          ) : (
+                            <span className="truncate">{file.name}</span>
+                          )}
 
-                        {bmCount > 0 && (
-                          <span
-                            title={`동영상 북마크 ${bmCount}개`}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-mono shrink-0"
-                          >
-                            <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
-                            <span>{bmCount}</span>
-                          </span>
-                        )}
+                          {bmCount > 0 && (
+                            <span
+                              title={`동영상 북마크 ${bmCount}개`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-mono shrink-0"
+                            >
+                              <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                              <span>{bmCount}</span>
+                            </span>
+                          )}
 
-                        {fileTagList.length > 0 && (
-                          <div className="flex items-center gap-1 shrink-0 ml-auto">
-                            {fileTagList.slice(0, 3).map((tag) => {
-                              const tColor = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
-                              return (
-                                <span
-                                  key={tag.id}
-                                  style={{
-                                    borderColor: `${tColor}66`,
-                                    backgroundColor: `${tColor}20`
-                                  }}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0 rounded border text-[10px] text-zinc-200"
-                                >
+                          {entryTagList.length > 0 && (
+                            <div className="flex items-center gap-1 shrink-0 ml-auto">
+                              {entryTagList.slice(0, 3).map((tag) => {
+                                const tColor = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
+                                return (
                                   <span
-                                    className="w-1.5 h-1.5 rounded-full"
-                                    style={{ backgroundColor: tColor }}
-                                  />
-                                  <span className="max-w-[60px] truncate">{tag.name}</span>
+                                    key={tag.id}
+                                    style={{
+                                      borderColor: `${tColor}66`,
+                                      backgroundColor: `${tColor}20`
+                                    }}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0 rounded border text-[10px] text-zinc-200"
+                                  >
+                                    <span
+                                      className="w-1.5 h-1.5 rounded-full"
+                                      style={{ backgroundColor: tColor }}
+                                    />
+                                    <span className="max-w-[60px] truncate">{tag.name}</span>
+                                  </span>
+                                )
+                              })}
+                              {entryTagList.length > 3 && (
+                                <span className="text-[10px] text-zinc-400 font-mono">
+                                  +{entryTagList.length - 3}
                                 </span>
-                              )
-                            })}
-                            {fileTagList.length > 3 && (
-                              <span className="text-[10px] text-zinc-400 font-mono">
-                                +{fileTagList.length - 3}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </td>
-                    <td className="py-1.5 px-3 text-right text-zinc-400 font-mono text-[11px]">
-                      {file.isDirectory ? '-' : formatBytes(file.size)}
-                    </td>
-                    <td className="py-1.5 px-3 text-zinc-400 uppercase text-[10px]">
-                      {file.isDirectory ? '폴더' : file.extension || file.type}
-                    </td>
-                    <td className="py-1.5 px-3 text-zinc-400 text-[11px] font-mono">
-                      {formatDate(file.mtime)}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-zinc-400 font-mono text-[11px]">
+                        {file.isDirectory ? '-' : formatBytes(file.size)}
+                      </td>
+                      <td className="py-1.5 px-3 text-zinc-400 uppercase text-[10px]">
+                        {file.bookmarkId ? '북마크' : file.isDirectory ? '폴더' : file.extension || file.type}
+                      </td>
+                      <td className="py-1.5 px-3 text-zinc-400 text-[11px] font-mono">
+                        {formatDate(file.mtime)}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
         ) : (
           /* GRID VIEW: Scalable Thumbnails */
           <div
-            className="p-3 grid gap-3"
+            className="p-3 pb-16 min-h-full grid gap-3 content-start"
             style={{
               gridTemplateColumns: `repeat(auto-fill, minmax(${thumbnailSize}px, 1fr))`
             }}
           >
             {files.map((file, idx) => {
-              const isSelected = selectedFilePaths.has(file.path)
+              const entryKey = getEntrySelectionKey(file)
+              const isSelected = selectedFilePaths.has(entryKey)
               const isCut =
                 clipboard?.op === 'cut' && clipboard.files.some((f) => f.path === file.path)
               const mediaSrc =
                 typeof window !== 'undefined' && window.electronAPI?.getMediaUrl
                   ? window.electronAPI.getMediaUrl(file.path)
                   : `media://local/${encodeURI(file.path.replace(/\\/g, '/'))}`
-              const fileTagList = getFileTagObjects(file.path)
-              const bmCount = getFileBookmarkCount(file.path)
+              const entryTagList = getEntryTagObjects(file)
+              const bmCount = file.bookmarkId ? 0 : getFileBookmarkCount(file.path)
 
               return (
                 <div
-                  key={file.path}
+                  key={entryKey}
                   data-index={idx}
-                  draggable
-                  onDragStart={(e) => {
-                    const allSelected = files.filter((f) => selectedFilePaths.has(f.path))
-                    const dragPayload = allSelected.length > 0 ? allSelected : [file]
-                    e.dataTransfer.setData('text/plain', file.path)
-                    e.dataTransfer.setData(
-                      'application/json',
-                      JSON.stringify({
-                        path: file.path,
-                        name: file.name,
-                        isDirectory: file.isDirectory,
-                        items: dragPayload
-                      })
-                    )
-                    e.dataTransfer.effectAllowed = 'copyMove'
-                  }}
+                  data-drag-item="true"
+                  draggable={renamingFile?.path !== file.path}
+                  onDragStart={(e) => buildDragTransfer(e, file)}
                   onClick={(e) => {
+                    if (didMarqueeDragRef.current) return
                     if (e.ctrlKey || e.metaKey) {
                       selectFile(idx, { toggle: true })
                     } else if (e.shiftKey) {
@@ -1083,21 +1316,31 @@ export const FolderContents: React.FC = () => {
                       <FileIcon className="w-8 h-8 text-zinc-500" />
                     )}
 
-                    {/* Bookmark badge */}
-                    {bmCount > 0 && (
+                    {/* Bookmark time badge OR count badge */}
+                    {file.bookmarkId ? (
                       <span
-                        title={`동영상 북마크 ${bmCount}개`}
-                        className="absolute top-1 left-1 inline-flex items-center gap-0.5 bg-black/80 border border-amber-500/50 px-1 py-0.5 rounded text-[9px] font-mono text-amber-300"
+                        title={`북마크 구간: ${getBookmarkRangeText(file)}`}
+                        className="absolute top-1 left-1 inline-flex items-center gap-0.5 bg-red-950/90 border border-red-500/60 px-1.5 py-0.5 rounded text-[9px] font-mono text-red-200"
                       >
-                        <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
-                        <span>{bmCount}</span>
+                        <Star className="w-2.5 h-2.5 fill-red-400 text-red-400" />
+                        <span>{getBookmarkRangeText(file)}</span>
                       </span>
+                    ) : (
+                      bmCount > 0 && (
+                        <span
+                          title={`동영상 북마크 ${bmCount}개`}
+                          className="absolute top-1 left-1 inline-flex items-center gap-0.5 bg-black/80 border border-amber-500/50 px-1 py-0.5 rounded text-[9px] font-mono text-amber-300"
+                        >
+                          <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                          <span>{bmCount}</span>
+                        </span>
+                      )
                     )}
 
                     {/* Tag dots overlay */}
-                    {fileTagList.length > 0 && (
+                    {entryTagList.length > 0 && (
                       <div className="absolute top-1 right-1 flex items-center gap-0.5 bg-black/75 px-1 py-0.5 rounded">
-                        {fileTagList.slice(0, 3).map((tag) => {
+                        {entryTagList.slice(0, 3).map((tag) => {
                           const tColor = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
                           return (
                             <span
@@ -1108,9 +1351,9 @@ export const FolderContents: React.FC = () => {
                             />
                           )
                         })}
-                        {fileTagList.length > 3 && (
+                        {entryTagList.length > 3 && (
                           <span className="text-[9px] text-zinc-300 font-mono">
-                            +{fileTagList.length - 3}
+                            +{entryTagList.length - 3}
                           </span>
                         )}
                       </div>
@@ -1124,7 +1367,7 @@ export const FolderContents: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Name & Size Caption */}
+                  {/* Name & Size / Bookmark Caption */}
                   <div className="p-1.5 text-center">
                     {renamingFile?.path === file.path ? (
                       <input
@@ -1149,7 +1392,11 @@ export const FolderContents: React.FC = () => {
                       </p>
                     )}
                     <p className="text-[10px] text-zinc-500 font-mono mt-0.5">
-                      {file.isDirectory ? '폴더' : formatBytes(file.size)}
+                      {file.bookmarkId
+                        ? `★ ${getBookmarkRangeText(file)}`
+                        : file.isDirectory
+                          ? '폴더'
+                          : formatBytes(file.size)}
                     </p>
                   </div>
                 </div>
@@ -1159,12 +1406,122 @@ export const FolderContents: React.FC = () => {
         )}
       </div>
 
-      {/* 3. Bottom Strip: Selected File(s) Applied Tags + Bulk Clear + Folder Loading % */}
+      {/* 3. Bottom Strip: Selected File(s) OR Bookmark(s) Applied Tags + Bulk Clear + Folder Loading % */}
       {(() => {
-        const selectedFilesList = files.filter((f) => selectedFilePaths.has(f.path))
-        if (selectedFilesList.length === 0 && selectedFile) {
-          selectedFilesList.push(selectedFile)
+        const isBookmarkView = viewSource === 'bookmarks'
+        const rawSelectedList = files.filter((f) => selectedFilePaths.has(getEntrySelectionKey(f)))
+        if (rawSelectedList.length === 0 && selectedFile) {
+          rawSelectedList.push(selectedFile)
         }
+
+        if (isBookmarkView) {
+          const selectedBms = rawSelectedList.filter((f) => Boolean(f.bookmarkId))
+          const bmTagCounts = new Map<string, number>()
+          for (const entry of selectedBms) {
+            const bm = (bookmarks[normalizePathKey(entry.path)] || []).find(
+              (b) => b.id === entry.bookmarkId
+            )
+            for (const tid of bm?.tagIds || []) {
+              bmTagCounts.set(tid, (bmTagCounts.get(tid) || 0) + 1)
+            }
+          }
+          const appliedBmTagEntries = Array.from(bmTagCounts.entries())
+            .map(([tid, count]) => ({ tag: tagMap.get(tid), count }))
+            .filter((item): item is { tag: NonNullable<typeof item.tag>; count: number } =>
+              Boolean(item.tag)
+            )
+            .sort((a, b) => {
+              const typeOrderA = typeMap.get(a.tag.typeId)?.order ?? 999
+              const typeOrderB = typeMap.get(b.tag.typeId)?.order ?? 999
+              if (typeOrderA !== typeOrderB) return typeOrderA - typeOrderB
+              return (a.tag.order ?? a.tag.createdAt) - (b.tag.order ?? b.tag.createdAt)
+            })
+
+          return (
+            <div className="shrink-0 min-h-[34px] px-3 py-1.5 border-t border-zinc-800/80 bg-zinc-900/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                <span className="inline-flex items-center gap-1 text-[11px] text-red-300 shrink-0 mr-0.5">
+                  <Star className="w-3 h-3 fill-red-400 text-red-400" />
+                  <span>
+                    {selectedBms.length > 1
+                      ? `선택 북마크 ${selectedBms.length}개 태그:`
+                      : '북마크 태그:'}
+                  </span>
+                </span>
+                {selectedBms.length === 0 ? (
+                  <span className="text-[11px] text-zinc-600">북마크를 선택하세요</span>
+                ) : appliedBmTagEntries.length === 0 ? (
+                  <span className="text-[11px] text-zinc-500">적용된 북마크 태그 없음</span>
+                ) : (
+                  <>
+                    {appliedBmTagEntries.map(({ tag, count }) => {
+                      const color = tag.color || typeMap.get(tag.typeId)?.color || '#ef4444'
+                      return (
+                        <span
+                          key={tag.id}
+                          style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: color }}
+                          />
+                          <span className="max-w-[140px] truncate">{tag.name}</span>
+                          {selectedBms.length > 1 && count < selectedBms.length && (
+                            <span className="text-[10px] text-zinc-400 font-mono">
+                              ({count}/{selectedBms.length})
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              for (const entry of selectedBms) {
+                                await applyTagToBookmark(
+                                  entry.path,
+                                  entry.bookmarkId!,
+                                  tag.id,
+                                  'remove'
+                                )
+                              }
+                            }}
+                            title={`선택된 북마크에서 '${tag.name}' 태그 제거`}
+                            className="text-zinc-400 hover:text-white ml-0.5 transition"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        clearTagsFromBookmarks(
+                          selectedBms.map((entry) => ({
+                            filePath: entry.path,
+                            bookmarkId: entry.bookmarkId!
+                          }))
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 border border-red-500/40 text-[11px] text-red-200 transition ml-1"
+                      title="선택된 북마크의 모든 태그 삭제"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>태그 전체 삭제</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )
+        }
+
+        const seenFileKeys = new Set<string>()
+        const selectedFilesList = rawSelectedList.filter((f) => {
+          const k = normalizePathKey(f.path)
+          if (seenFileKeys.has(k)) return false
+          seenFileKeys.add(k)
+          return true
+        })
         const tagCounts = new Map<string, number>()
         for (const f of selectedFilesList) {
           const ids = fileTags[normalizePathKey(f.path)] || []
@@ -1263,7 +1620,7 @@ export const FolderContents: React.FC = () => {
         <div
           style={{
             left: Math.min(fileContextMenu.x, window.innerWidth - 220),
-            top: Math.min(fileContextMenu.y, window.innerHeight - 140)
+            top: Math.min(fileContextMenu.y, window.innerHeight - 170)
           }}
           onMouseDown={(e) => e.stopPropagation()}
           className="fixed z-50 w-52 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl py-1.5 text-xs"
@@ -1280,6 +1637,23 @@ export const FolderContents: React.FC = () => {
             <FolderOpen className="w-3.5 h-3.5 text-blue-400" />
             <span>파일위치 열기</span>
           </button>
+
+          {fileContextMenu.file.bookmarkId && (
+            <button
+              type="button"
+              onClick={async () => {
+                const target = fileContextMenu.file
+                setFileContextMenu(null)
+                if (target.bookmarkId) {
+                  await deleteBookmark(target.path, target.bookmarkId)
+                }
+              }}
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-amber-300 hover:bg-zinc-800 transition"
+            >
+              <Star className="w-3.5 h-3.5 text-amber-400" />
+              <span>이 북마크 삭제</span>
+            </button>
+          )}
 
           {viewSource !== 'trash' ? (
             <>

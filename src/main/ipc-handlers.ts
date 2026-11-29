@@ -458,7 +458,7 @@ export function registerIpcHandlers(): void {
       _event,
       files: FileEntry[],
       typeId: string
-    ): Promise<{ appliedTag: Tag | null; updatedPaths: string[] }> => {
+    ): Promise<{ appliedTag: Tag | null; updatedPaths: string[]; clearedType?: boolean }> => {
       return tagDbService.cycleTagTypeOnFiles(files, typeId)
     }
   )
@@ -549,7 +549,7 @@ export function registerIpcHandlers(): void {
       filePath: string,
       bookmarkId: string,
       typeId: string
-    ): Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null }> => {
+    ): Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null; clearedType?: boolean }> => {
       return tagDbService.cycleTagTypeOnBookmark(filePath, bookmarkId, typeId)
     }
   )

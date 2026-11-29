@@ -15,6 +15,22 @@ export type SortColumn = 'name' | 'size' | 'mtime' | 'type'
 export type SortDirection = 'asc' | 'desc'
 export type ViewSource = 'folder' | 'tags' | 'bookmarks' | 'trash'
 
+export function getEntrySelectionKey(entry: FileEntry): string {
+  return entry.entryKey || entry.path
+}
+
+function deduplicateByPath(items: FileEntry[]): FileEntry[] {
+  const seen = new Set<string>()
+  const out: FileEntry[] = []
+  for (const item of items) {
+    const key = normalizePathKey(item.path)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
 let getTrashedKeysHook: () => Set<string> = () => new Set()
 let onFolderNavigationHook: () => void = () => {}
 let onRefreshVirtualViewHook: () => Promise<void> | void = () => {}
@@ -45,6 +61,10 @@ function sortFileEntries(
     else if (column === 'size') comp = a.size - b.size
     else if (column === 'mtime') comp = a.mtime - b.mtime
     else if (column === 'type') comp = a.type.localeCompare(b.type)
+
+    if (comp === 0 && (a.bookmarkStartTime !== undefined || b.bookmarkStartTime !== undefined)) {
+      comp = (a.bookmarkStartTime ?? -1) - (b.bookmarkStartTime ?? -1)
+    }
 
     return direction === 'asc' ? comp : -comp
   })
@@ -123,6 +143,8 @@ interface ExplorerState {
   selectFileByName: (name: string) => void
   selectAll: () => void
   clearSelection: () => void
+  setSelectionKeys: (keys: Set<string>) => void
+  commitMarqueeSelection: (keys: Set<string>, primaryIndex?: number) => void
   setGridColumns: (cols: number) => void
   navigateGrid: (direction: 'up' | 'down' | 'left' | 'right') => void
   nextFile: () => void
@@ -515,7 +537,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
         files: sorted,
         selectedFileIndex: newIndex,
         selectedFile: firstItem,
-        selectedFilePaths: firstItem ? new Set([firstItem.path]) : new Set(),
+        selectedFilePaths: firstItem ? new Set([getEntrySelectionKey(firstItem)]) : new Set(),
         isLoadingFiles: false,
         loadProgress: null
       })
@@ -540,13 +562,16 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
   ) => {
     const { sortColumn, sortDirection, selectedFile } = get()
     const sorted = sortFileEntries(entries, sortColumn, sortDirection)
-    const targetPath = preserveSelectionPath ?? selectedFile?.path
+    const targetKey =
+      preserveSelectionPath ?? (selectedFile ? getEntrySelectionKey(selectedFile) : undefined)
 
     let nextIndex = sorted.length > 0 ? 0 : -1
-    if (targetPath && sorted.length > 0) {
-      const foundIdx = sorted.findIndex(
-        (f) => normalizePathKey(f.path) === normalizePathKey(targetPath)
-      )
+    if (targetKey && sorted.length > 0) {
+      let foundIdx = sorted.findIndex((f) => getEntrySelectionKey(f) === targetKey)
+      if (foundIdx < 0) {
+        const rawTargetKey = normalizePathKey(targetKey.split('::bm::')[0])
+        foundIdx = sorted.findIndex((f) => normalizePathKey(f.path) === rawTargetKey)
+      }
       if (foundIdx >= 0) nextIndex = foundIdx
     }
 
@@ -556,7 +581,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
       files: sorted,
       selectedFileIndex: nextIndex,
       selectedFile: nextFile,
-      selectedFilePaths: nextFile ? new Set([nextFile.path]) : new Set(),
+      selectedFilePaths: nextFile ? new Set([getEntrySelectionKey(nextFile)]) : new Set(),
       isLoadingFiles: false
     })
   },
@@ -582,7 +607,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
       files: remaining,
       selectedFileIndex: nextIndex,
       selectedFile: nextFile,
-      selectedFilePaths: nextFile ? new Set([nextFile.path]) : new Set()
+      selectedFilePaths: nextFile ? new Set([getEntrySelectionKey(nextFile)]) : new Set()
     })
   },
 
@@ -590,7 +615,9 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     const { selectedFile, selectedFilePaths } = get()
     if (selectedFile && trashedKeys.has(normalizePathKey(selectedFile.path))) {
       const nextPaths = new Set(
-        Array.from(selectedFilePaths).filter((p) => !trashedKeys.has(normalizePathKey(p)))
+        Array.from(selectedFilePaths).filter(
+          (p) => !trashedKeys.has(normalizePathKey(p.split('::bm::')[0]))
+        )
       )
       set({
         selectedFile: null,
@@ -604,24 +631,25 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     const { files, selectedFileIndex, selectedFilePaths } = get()
     if (index < 0 || index >= files.length) return
     const targetFile = files[index]
+    const targetKey = getEntrySelectionKey(targetFile)
 
     const newSet = new Set(selectedFilePaths)
 
     if (options?.toggle) {
-      if (newSet.has(targetFile.path)) {
-        newSet.delete(targetFile.path)
+      if (newSet.has(targetKey)) {
+        newSet.delete(targetKey)
       } else {
-        newSet.add(targetFile.path)
+        newSet.add(targetKey)
       }
     } else if (options?.range && selectedFileIndex >= 0) {
       const start = Math.min(selectedFileIndex, index)
       const end = Math.max(selectedFileIndex, index)
       for (let i = start; i <= end; i++) {
-        newSet.add(files[i].path)
+        newSet.add(getEntrySelectionKey(files[i]))
       }
     } else {
       newSet.clear()
-      newSet.add(targetFile.path)
+      newSet.add(targetKey)
     }
 
     set({
@@ -641,12 +669,38 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
 
   selectAll: () => {
     const { files } = get()
-    const allPaths = new Set(files.map((f) => f.path))
+    const allPaths = new Set(files.map((f) => getEntrySelectionKey(f)))
     set({ selectedFilePaths: allPaths })
   },
 
   clearSelection: () => {
     set({ selectedFilePaths: new Set() })
+  },
+
+  setSelectionKeys: (keys: Set<string>) => {
+    set({ selectedFilePaths: keys })
+  },
+
+  commitMarqueeSelection: (keys: Set<string>, primaryIndex?: number) => {
+    const { files } = get()
+    if (keys.size === 0) {
+      set({ selectedFilePaths: new Set() })
+      return
+    }
+    let idx =
+      primaryIndex !== undefined &&
+      primaryIndex >= 0 &&
+      primaryIndex < files.length &&
+      keys.has(getEntrySelectionKey(files[primaryIndex]))
+        ? primaryIndex
+        : files.findIndex((f) => keys.has(getEntrySelectionKey(f)))
+
+    if (idx < 0 && files.length > 0) idx = 0
+    set({
+      selectedFilePaths: keys,
+      selectedFileIndex: idx,
+      selectedFile: idx >= 0 ? files[idx] : null
+    })
   },
 
   setGridColumns: (cols: number) => {
@@ -677,7 +731,9 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
 
   copyToClipboard: (isCut = false) => {
     const { files, selectedFilePaths, selectedFile } = get()
-    let targetFiles = files.filter((f) => selectedFilePaths.has(f.path))
+    let targetFiles = deduplicateByPath(
+      files.filter((f) => selectedFilePaths.has(getEntrySelectionKey(f)))
+    )
     if (targetFiles.length === 0 && selectedFile) {
       targetFiles = [selectedFile]
     }
@@ -778,7 +834,9 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     const targetSlot = slots[slotId]
     if (!targetSlot) return
 
-    let targetFiles = files.filter((f) => selectedFilePaths.has(f.path))
+    let targetFiles = deduplicateByPath(
+      files.filter((f) => selectedFilePaths.has(getEntrySelectionKey(f)))
+    )
     if (targetFiles.length === 0 && selectedFile) {
       targetFiles = [selectedFile]
     }
@@ -836,7 +894,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
         files: remainingFiles,
         selectedFileIndex: nextIndex,
         selectedFile: nextFile,
-        selectedFilePaths: nextFile ? new Set([nextFile.path]) : new Set()
+        selectedFilePaths: nextFile ? new Set([getEntrySelectionKey(nextFile)]) : new Set()
       })
     }
   },
@@ -846,7 +904,9 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     const targetSlot = slots[slotId]
     if (!targetSlot) return
 
-    let targetFiles = files.filter((f) => selectedFilePaths.has(f.path))
+    let targetFiles = deduplicateByPath(
+      files.filter((f) => selectedFilePaths.has(getEntrySelectionKey(f)))
+    )
     if (targetFiles.length === 0 && selectedFile) {
       targetFiles = [selectedFile]
     }

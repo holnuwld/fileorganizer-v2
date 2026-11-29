@@ -6,6 +6,11 @@ export type FileEntry = {
   mtime: number // timestamp
   extension: string
   type: 'image' | 'video' | 'folder' | 'other'
+  entryKey?: string
+  bookmarkId?: string
+  bookmarkStartTime?: number
+  bookmarkEndTime?: number
+  bookmarkLabel?: string
 }
 
 export type DriveInfo = {

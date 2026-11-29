@@ -9,6 +9,14 @@ import {
 import { useExplorerStore } from '../store/useExplorerStore'
 import { FileEntry } from '../types'
 
+function measureTextUnits(text: string): number {
+  let total = 0
+  for (const ch of text) {
+    total += ch.charCodeAt(0) > 127 ? 1.85 : 1.0
+  }
+  return total
+}
+
 function formatShortTime(sec: number): string {
   if (isNaN(sec) || sec < 0) return '00:00'
   const h = Math.floor(sec / 3600)
@@ -140,14 +148,23 @@ export const TagSlots: React.FC = () => {
     if (bookmarkData) {
       try {
         const parsed = JSON.parse(bookmarkData)
-        if (parsed?.filePath && parsed?.bookmarkId) {
+        const bmItems: { filePath: string; bookmarkId: string }[] = Array.isArray(parsed?.items)
+          ? parsed.items.filter((it: { filePath?: string; bookmarkId?: string }) => it?.filePath && it?.bookmarkId)
+          : parsed?.filePath && parsed?.bookmarkId
+            ? [{ filePath: parsed.filePath, bookmarkId: parsed.bookmarkId }]
+            : []
+        if (bmItems.length > 0) {
           if (assignedTypeId) {
-            await cycleTagTypeOnBookmark(parsed.filePath, parsed.bookmarkId, assignedTypeId)
+            for (const item of bmItems) {
+              await cycleTagTypeOnBookmark(item.filePath, item.bookmarkId, assignedTypeId)
+            }
           } else {
-            await applyTagToBookmark(parsed.filePath, parsed.bookmarkId, assignedValue, 'add')
+            for (const item of bmItems) {
+              await applyTagToBookmark(item.filePath, item.bookmarkId, assignedValue, 'add')
+            }
             const tagObj = tagMap.get(assignedValue)
             if (tagObj) {
-              showToast(`북마크에 '${tagObj.name}' 태그를 적용했습니다.`)
+              showToast(`${bmItems.length}개 북마크에 '${tagObj.name}' 태그를 적용했습니다.`)
             }
           }
           return
@@ -204,7 +221,7 @@ export const TagSlots: React.FC = () => {
     }
   }
 
-  const renderSlotCard = (slotId: number, isRow2: boolean) => {
+  const renderSlotCard = (slotId: number, isRow2: boolean, hasAnyAssignedInRow: boolean) => {
     const slotValue = tagSlots[slotId]
     const cycleTypeId = parseTagTypeSlotId(slotValue)
     const slotType = cycleTypeId ? typeMap.get(cycleTypeId) : undefined
@@ -234,12 +251,38 @@ export const TagSlots: React.FC = () => {
     const displayNum = isRow2 ? slotId - 9 : slotId
     const badgeLabel = isRow2 ? `⇧${displayNum}` : `${displayNum}`
     const hotkeyGuide = isRow2
-      ? `Shift+${displayNum} (${slotType ? '타입 내 태그 순환' : '태그 토글'}) / Ctrl+Shift+${displayNum} (적용 후 다음)`
-      : `${displayNum} (${slotType ? '타입 내 태그 순환' : '태그 토글'}) / Ctrl+${displayNum} (적용 후 다음)`
+      ? `Shift+${displayNum} (${slotType ? '타입 내 태그 순환/해제' : '태그 토글'}) / Ctrl+Shift+${displayNum} (적용 후 다음)`
+      : `${displayNum} (${slotType ? '타입 내 태그 순환/해제' : '태그 토글'}) / Ctrl+${displayNum} (적용 후 다음)`
+
+    const contentUnits = isAssigned
+      ? Math.max(
+          4.5,
+          (slotType
+            ? Math.max(
+                measureTextUnits(slotType.name),
+                measureTextUnits(activeCycleTag?.name || typeCycleTags[0]?.name || '태그 없음')
+              )
+            : measureTextUnits(tag?.name || '')) + 3.2
+        )
+      : 0
+
+    const slotFlexStyle: React.CSSProperties = isAssigned
+      ? {
+          flexGrow: contentUnits,
+          flexShrink: 1,
+          flexBasis: 0,
+          minWidth: 0,
+          borderLeftColor: color,
+          borderLeftWidth: '2px'
+        }
+      : hasAnyAssignedInRow
+        ? { flex: '0 0 auto' }
+        : { flex: '1 1 0%', minWidth: 0 }
 
     return (
       <div
         key={slotId}
+        style={slotFlexStyle}
         onDragOver={(e) => {
           e.preventDefault()
           e.dataTransfer.dropEffect = 'copy'
@@ -275,12 +318,14 @@ export const TagSlots: React.FC = () => {
           slotType
             ? `태그 슬롯 ${slotId}: [타입 순환] ${slotType.name} (${typeCycleTags.length}개 태그)${
                 activeCycleTag ? `\n현재 선택됨: ${activeCycleTag.name}` : ''
-              }\n단축키: ${hotkeyGuide}\n좌클릭: 다음 태그로 전환 / 우클릭: 변경`
+              }\n단축키: ${hotkeyGuide}\n좌클릭: 다음 태그로 전환(마지막 이후 해제) / 우클릭: 변경`
             : tag
               ? `태그 슬롯 ${slotId}: [${tagType?.name || '태그'}] ${tag.name}\n단축키: ${hotkeyGuide}\n좌클릭: 선택 대상에 태그 토글 / 우클릭: 태그 변경`
               : `태그 슬롯 ${slotId} (비어 있음)\n단축키: ${hotkeyGuide}\n클릭하여 태그/타입 지정 또는 우측 태그·타입 드래그`
         }
-        className={`relative group flex items-center px-1 py-1 rounded-lg border transition-all duration-150 cursor-pointer min-h-[38px] select-none ${
+        className={`relative group flex items-center ${
+          isAssigned || !hasAnyAssignedInRow ? 'px-1.5' : 'px-1 min-w-[32px]'
+        } py-1 rounded-lg border transition-all duration-150 cursor-pointer min-h-[38px] select-none ${
           isHighlighted
             ? highlightAction === 'add'
               ? 'animate-slot-tag border-emerald-500 bg-emerald-950/50 text-emerald-200'
@@ -304,39 +349,43 @@ export const TagSlots: React.FC = () => {
             {badgeLabel}
           </span>
 
-          <div className="min-w-0 flex-1">
-            {slotType ? (
-              <div className="flex flex-col leading-tight min-w-0">
-                <div className="flex items-center gap-0.5 min-w-0">
-                  <Repeat className="w-2 h-2 shrink-0" style={{ color }} />
-                  <span className="text-[9px] leading-[1.1] font-medium text-zinc-400 whitespace-normal break-words">
-                    {slotType.name}
+          {isAssigned ? (
+            <div className="min-w-0 flex-1">
+              {slotType ? (
+                <div className="flex flex-col leading-tight min-w-0">
+                  <div className="flex items-center gap-0.5 min-w-0">
+                    <Repeat className="w-2 h-2 shrink-0" style={{ color }} />
+                    <span className="text-[9px] leading-[1.1] font-medium text-zinc-400 whitespace-normal break-keep [overflow-wrap:anywhere]">
+                      {slotType.name}
+                    </span>
+                    {hasTagOnSelected && <Check className="w-2 h-2 text-emerald-400 shrink-0" />}
+                  </div>
+                  <span
+                    className={`text-[10px] leading-[1.15] whitespace-normal break-keep [overflow-wrap:anywhere] ${
+                      activeCycleTag ? 'font-semibold text-zinc-100' : 'font-medium text-zinc-400'
+                    }`}
+                  >
+                    {activeCycleTag
+                      ? activeCycleTag.name
+                      : typeCycleTags.length > 0
+                        ? typeCycleTags[0].name
+                        : '태그 없음'}
+                  </span>
+                </div>
+              ) : tag ? (
+                <div className="flex items-center gap-1 min-w-0">
+                  <span className="text-[10px] font-medium leading-[1.15] text-zinc-100 whitespace-normal break-keep [overflow-wrap:anywhere]">
+                    {tag.name}
                   </span>
                   {hasTagOnSelected && <Check className="w-2 h-2 text-emerald-400 shrink-0" />}
                 </div>
-                <span className="text-[10px] leading-[1.15] font-semibold text-zinc-100 whitespace-normal break-words">
-                  {activeCycleTag
-                    ? activeCycleTag.name
-                    : typeCycleTags.length > 0
-                      ? `${typeCycleTags[0].name}…`
-                      : '태그 없음'}
-                </span>
-              </div>
-            ) : tag ? (
-              <div className="flex items-center gap-1 min-w-0">
-                <span
-                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: color }}
-                />
-                <span className="text-[10px] font-medium leading-[1.15] text-zinc-100 whitespace-normal break-words">
-                  {tag.name}
-                </span>
-                {hasTagOnSelected && <Check className="w-2 h-2 text-emerald-400 shrink-0" />}
-              </div>
-            ) : (
-              <span className="text-[10px] text-zinc-500 block">+ 지정</span>
-            )}
-          </div>
+              ) : null}
+            </div>
+          ) : (
+            <span className="text-[10px] text-zinc-500">
+              {hasAnyAssignedInRow ? '+' : '+ 지정'}
+            </span>
+          )}
         </div>
 
         {isAssigned && (
@@ -380,7 +429,9 @@ export const TagSlots: React.FC = () => {
             ref={pickerRef}
             onClick={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
-            className="absolute left-0 top-full mt-1.5 w-64 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl p-2.5 z-50 text-xs space-y-2"
+            className={`absolute ${
+              displayNum >= 7 ? 'right-0' : 'left-0'
+            } top-full mt-1.5 w-64 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl p-2.5 z-50 text-xs space-y-2`}
           >
             <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
               <span className="font-semibold text-zinc-200">슬롯 {slotId} 태그/타입 선택</span>
@@ -661,15 +712,30 @@ export const TagSlots: React.FC = () => {
         </div>
       </div>
 
-      {/* 2-Row Compact Grid */}
-      <div className="flex flex-col gap-1.5">
-        <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-1.5">
-          {Array.from({ length: 9 }, (_, i) => i + 1).map((slotId) => renderSlotCard(slotId, false))}
-        </div>
-        <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-1.5">
-          {Array.from({ length: 9 }, (_, i) => i + 10).map((slotId) => renderSlotCard(slotId, true))}
-        </div>
-      </div>
+      {/* 2-Row Content-Proportional Flex Grid */}
+      {(() => {
+        const row1Ids = Array.from({ length: 9 }, (_, i) => i + 1)
+        const row2Ids = Array.from({ length: 9 }, (_, i) => i + 10)
+        const isSlotAssigned = (id: number) => {
+          const val = tagSlots[id]
+          if (!val) return false
+          const cid = parseTagTypeSlotId(val)
+          return Boolean(cid ? typeMap.get(cid) : tagMap.get(val))
+        }
+        const row1HasAssigned = row1Ids.some(isSlotAssigned)
+        const row2HasAssigned = row2Ids.some(isSlotAssigned)
+
+        return (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex w-full gap-1">
+              {row1Ids.map((slotId) => renderSlotCard(slotId, false, row1HasAssigned))}
+            </div>
+            <div className="flex w-full gap-1">
+              {row2Ids.map((slotId) => renderSlotCard(slotId, true, row2HasAssigned))}
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

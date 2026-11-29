@@ -1569,9 +1569,10 @@ app.whenReady().then(async () => {
     await ipcRendererMock.invoke('tag:saveSlots', { 1: slotKey })
     await ipcRendererMock.invoke('tag:savePreset', 'CyclePreset', { 1: slotKey })
 
-    // Cycle 1 -> 서울, Cycle 2 -> 부산, Cycle 3 -> 제주, Cycle 4 -> wraps back to 서울
+    // Cycle 1 -> 서울, Cycle 2 -> 부산, Cycle 3 -> 제주, Cycle 4 -> clears CyclePlace (tagCalm kept), Cycle 5 -> 서울
     const r1 = await ipcRendererMock.invoke('tag:cycleTypeOnFiles', [entry], ttPlace.id)
     assert.strictEqual(r1.appliedTag.id, tagSeoul.id)
+    assert.strictEqual(Boolean(r1.clearedType), false)
     assert.deepStrictEqual(
       tagDbService.getState().fileTags[normalizePathKey(cycleFile)].sort(),
       [tagCalm.id, tagSeoul.id].sort()
@@ -1588,10 +1589,17 @@ app.whenReady().then(async () => {
     assert.strictEqual(r3.appliedTag.id, tagJeju.id)
 
     const r4 = await ipcRendererMock.invoke('tag:cycleTypeOnFiles', [entry], ttPlace.id)
-    assert.strictEqual(r4.appliedTag.id, tagSeoul.id)
+    assert.strictEqual(r4.appliedTag, null)
+    assert.strictEqual(r4.clearedType, true)
+    assert.deepStrictEqual(tagDbService.getState().fileTags[normalizePathKey(cycleFile)], [
+      tagCalm.id
+    ])
+
+    const r5 = await ipcRendererMock.invoke('tag:cycleTypeOnFiles', [entry], ttPlace.id)
+    assert.strictEqual(r5.appliedTag.id, tagSeoul.id)
     assert.ok(tagDbService.getState().knownFiles[normalizePathKey(cycleFile)].size > 0)
 
-    // Bookmark cycling
+    // Bookmark cycling: b1 -> 서울, b2 -> 부산, b3 -> 제주, b4 -> cleared (tagCalm kept), b5 -> 서울
     const bm = await ipcRendererMock.invoke('bookmark:add', cycleFile, { startTime: 3.5 })
     await ipcRendererMock.invoke('bookmark:applyTag', cycleFile, bm.id, tagCalm.id, 'add')
     const b1 = await ipcRendererMock.invoke('bookmark:cycleType', cycleFile, bm.id, ttPlace.id)
@@ -1599,6 +1607,14 @@ app.whenReady().then(async () => {
     const b2 = await ipcRendererMock.invoke('bookmark:cycleType', cycleFile, bm.id, ttPlace.id)
     assert.strictEqual(b2.appliedTag.id, tagBusan.id)
     assert.deepStrictEqual(b2.bookmark.tagIds.sort(), [tagCalm.id, tagBusan.id].sort())
+    const b3 = await ipcRendererMock.invoke('bookmark:cycleType', cycleFile, bm.id, ttPlace.id)
+    assert.strictEqual(b3.appliedTag.id, tagJeju.id)
+    const b4 = await ipcRendererMock.invoke('bookmark:cycleType', cycleFile, bm.id, ttPlace.id)
+    assert.strictEqual(b4.appliedTag, null)
+    assert.strictEqual(b4.clearedType, true)
+    assert.deepStrictEqual(b4.bookmark.tagIds, [tagCalm.id])
+    const b5 = await ipcRendererMock.invoke('bookmark:cycleType', cycleFile, bm.id, ttPlace.id)
+    assert.strictEqual(b5.appliedTag.id, tagSeoul.id)
 
     // Deleting TagType clears `type:${id}` from both tagSlots and tagSlotPresets
     await ipcRendererMock.invoke('tagType:delete', ttPlace.id)
@@ -1839,6 +1855,55 @@ app.whenReady().then(async () => {
     assert.strictEqual(migrated.hotkeys.seekForwardW, 'Ctrl+Alt+ArrowRight')
     assert.strictEqual(migrated.hotkeys.assignNextSlot, 'Ctrl+Shift+ArrowUp')
     assert.strictEqual(migrated.hotkeys.bookmarkNew, 'V')
+  })
+
+  await test('5.24 Individual multi-bookmark expansion per file & bookmark tag clearing', async () => {
+    const multiBmFile = path.join(TEST_SOURCE_DIR, 'multi-bm-list.mp4')
+    createDummyFile(multiBmFile, 'multi-bookmark-video-bytes')
+    const entry = {
+      name: 'multi-bm-list.mp4',
+      path: multiBmFile,
+      isDirectory: false,
+      size: 26,
+      mtime: Date.now(),
+      extension: 'mp4',
+      type: 'video'
+    }
+    const ws = tagDbService.createWorkspace('MultiBmWS', [TEST_SOURCE_DIR])
+    await tagDbService.reindexWorkspace(ws.id)
+
+    const bmType = tagDbService.createTagType('MultiBmType', '#ef4444', 'bookmark')
+    const bmTagA = tagDbService.createTag('SceneAction', bmType.id, undefined, 'bookmark')
+    const bmTagB = tagDbService.createTag('SceneDialog', bmType.id, undefined, 'bookmark')
+
+    const bm1 = await ipcRendererMock.invoke('bookmark:add', multiBmFile, { startTime: 5.0, endTime: 12.0 })
+    const bm2 = await ipcRendererMock.invoke('bookmark:add', multiBmFile, { startTime: 25.0 })
+    await ipcRendererMock.invoke('bookmark:applyTag', multiBmFile, bm1.id, bmTagA.id, 'add')
+    await ipcRendererMock.invoke('bookmark:applyTag', multiBmFile, bm2.id, bmTagB.id, 'add')
+
+    const list = tagDbService.getState().bookmarks[normalizePathKey(multiBmFile)]
+    assert.strictEqual(list.length, 2)
+
+    // Expand one virtual entry per bookmark (filtered by bmTagA yields only bm1)
+    const expandedAll = list.map((bm) => ({
+      ...entry,
+      entryKey: `${entry.path}::bm::${bm.id}`,
+      bookmarkId: bm.id,
+      bookmarkStartTime: bm.startTime,
+      bookmarkEndTime: bm.endTime
+    }))
+    assert.strictEqual(expandedAll.length, 2)
+    assert.notStrictEqual(expandedAll[0].entryKey, expandedAll[1].entryKey)
+
+    const filteredByA = list.filter((bm) => (bm.tagIds || []).includes(bmTagA.id))
+    assert.strictEqual(filteredByA.length, 1)
+    assert.strictEqual(filteredByA[0].id, bm1.id)
+
+    // Clearing tags on bm1 leaves bm2 tags intact
+    await ipcRendererMock.invoke('bookmark:setTags', multiBmFile, bm1.id, [])
+    const afterClear = tagDbService.getState().bookmarks[normalizePathKey(multiBmFile)]
+    assert.deepStrictEqual(afterClear.find((b) => b.id === bm1.id).tagIds || [], [])
+    assert.deepStrictEqual(afterClear.find((b) => b.id === bm2.id).tagIds || [], [bmTagB.id])
   })
 
   // Cleanup test artifacts

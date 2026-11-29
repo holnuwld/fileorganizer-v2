@@ -135,7 +135,11 @@ export const MediaPreview: React.FC = () => {
     setVideoError(null)
     setHoverSeekInfo(null)
     setPendingRange(null)
-    setSelectedBookmark(null)
+    if (selectedFile?.bookmarkId) {
+      setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: selectedFile.bookmarkId })
+    } else {
+      setSelectedBookmark(null)
+    }
     setProbeInfo(null)
     setActiveDecodeMode('hw-direct')
     setSwStreamOffsetSec(0)
@@ -176,6 +180,11 @@ export const MediaPreview: React.FC = () => {
             normalizePathKey(activeRange.filePath) === normalizePathKey(selectedFile.path)
           ) {
             setSwStreamOffsetSec(activeRange.startTime)
+          } else if (
+            selectedFile.bookmarkId &&
+            selectedFile.bookmarkStartTime !== undefined
+          ) {
+            setSwStreamOffsetSec(selectedFile.bookmarkStartTime)
           } else if (useSettingsStore.getState().settings.playFromBookmark) {
             const preferredBm = tagState.getPreferredBookmarkForFile(selectedFile.path)
             if (preferredBm) {
@@ -335,6 +344,27 @@ export const MediaPreview: React.FC = () => {
         .catch(() => {})
     }
   }
+
+  // Sync bookmark selection & jump when switching directly between bookmark rows of the same video
+  useEffect(() => {
+    if (!selectedFile || selectedFile.type !== 'video' || !selectedFile.bookmarkId) return
+    setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: selectedFile.bookmarkId })
+    const startSec = selectedFile.bookmarkStartTime
+    if (startSec === undefined || !videoRef.current) return
+
+    if (playbackStateRef.current.activeDecodeMode === 'hw-direct') {
+      if (videoRef.current.readyState >= 1) {
+        const dur = playbackStateRef.current.effectiveDuration || videoRef.current.duration || startSec
+        const clamped = Math.max(0, Math.min(dur > 0 ? dur : startSec, startSec))
+        videoRef.current.currentTime = clamped
+        setCurrentTime(clamped)
+        showHudBanner(`★ ${formatDuration(clamped)}`, 1100)
+      }
+    } else if (!isProbing) {
+      seekVideoTo(startSec, !videoRef.current.paused || settings.autoPlayVideo)
+      showHudBanner(`★ ${formatDuration(startSec)}`, 1100)
+    }
+  }, [selectedFile?.entryKey, selectedFile?.bookmarkId, selectedFile?.bookmarkStartTime])
 
   // Handle same-file random bookmark jumps when activePlaybackRange changes
   useEffect(() => {
@@ -595,6 +625,17 @@ export const MediaPreview: React.FC = () => {
             `랜덤 구간: ${formatDuration(targetStart)}~${formatDuration(activeRange.endTime)}`,
             1400
           )
+        } else if (
+          selectedFile.bookmarkId &&
+          selectedFile.bookmarkStartTime !== undefined
+        ) {
+          const targetStart = Math.max(
+            0,
+            Math.min(dur || selectedFile.bookmarkStartTime, selectedFile.bookmarkStartTime)
+          )
+          videoRef.current.currentTime = targetStart
+          setCurrentTime(targetStart)
+          showHudBanner(`★ 북마크 (${formatDuration(targetStart)})`, 1400)
         } else if (useSettingsStore.getState().settings.playFromBookmark) {
           const preferredBm = getPreferredBookmarkForFile(selectedFile.path)
           if (preferredBm) {

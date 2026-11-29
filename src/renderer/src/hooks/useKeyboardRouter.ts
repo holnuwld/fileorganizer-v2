@@ -1,8 +1,8 @@
 import { useEffect } from 'react'
-import { useExplorerStore } from '../store/useExplorerStore'
+import { useExplorerStore, getEntrySelectionKey } from '../store/useExplorerStore'
 import { useUndoStore } from '../store/useUndoStore'
 import { useSettingsStore } from '../store/useSettingsStore'
-import { useTagStore } from '../store/useTagStore'
+import { useTagStore, normalizePathKey } from '../store/useTagStore'
 
 /**
  * Normalizes keyboard event to a clean combination string like "Ctrl+Shift+1" or "F2"
@@ -135,7 +135,16 @@ export function useKeyboardRouter() {
       // 2-3. Delete to Temporary Trash (Default: Delete)
       if (matchesBinding(e, hotkeys.deleteToTrash || 'Delete')) {
         if (!e.repeat && explorer.viewSource !== 'trash') {
-          let targetFiles = explorer.files.filter((f) => explorer.selectedFilePaths.has(f.path))
+          const rawSelected = explorer.files.filter((f) =>
+            explorer.selectedFilePaths.has(getEntrySelectionKey(f))
+          )
+          const seen = new Set<string>()
+          let targetFiles = rawSelected.filter((f) => {
+            const k = normalizePathKey(f.path)
+            if (seen.has(k)) return false
+            seen.add(k)
+            return true
+          })
           if (targetFiles.length === 0 && explorer.selectedFile) {
             targetFiles = [explorer.selectedFile]
           }

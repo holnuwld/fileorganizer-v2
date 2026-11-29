@@ -12,7 +12,11 @@ import {
   IndexResult,
   EmptyTrashResult
 } from '../types'
-import { useExplorerStore, registerExplorerTagHooks } from './useExplorerStore'
+import {
+  useExplorerStore,
+  registerExplorerTagHooks,
+  getEntrySelectionKey
+} from './useExplorerStore'
 import { useSettingsStore } from './useSettingsStore'
 import { useUndoStore, registerUndoTagHooks } from './useUndoStore'
 import { normalizePathKey } from '../utils/pathKey'
@@ -188,7 +192,11 @@ interface TagStoreState extends TagDatabaseState {
     action: 'add' | 'remove' | 'toggle'
   ) => Promise<'add' | 'remove' | null>
   clearTagsFromFiles: (files: FileEntry[]) => Promise<boolean>
-  cycleTagTypeOnFiles: (files: FileEntry[], typeId: string) => Promise<Tag | null>
+  clearTagsFromBookmarks: (targets: { filePath: string; bookmarkId: string }[]) => Promise<boolean>
+  cycleTagTypeOnFiles: (
+    files: FileEntry[],
+    typeId: string
+  ) => Promise<{ appliedTag: Tag | null; clearedType: boolean }>
   applyTagToBookmark: (
     filePath: string,
     bookmarkId: string,
@@ -199,7 +207,7 @@ interface TagStoreState extends TagDatabaseState {
     filePath: string,
     bookmarkId: string,
     typeId: string
-  ) => Promise<Tag | null>
+  ) => Promise<{ appliedTag: Tag | null; clearedType: boolean }>
   applyTagSlotToSelectedFiles: (slotId: number, advanceAfter?: boolean) => Promise<void>
   setHighlightedTagSlot: (slotId: number, action: 'add' | 'remove', tagName: string) => void
   saveTagSlotPreset: (name: string) => Promise<boolean>
@@ -680,16 +688,33 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     const pool = get().getActiveFilePool()
     const filterLogic = useSettingsStore.getState().settings.tagFilterLogic || 'type-and-within-or'
     const tagById = new Map(tags.map((t) => [t.id, t]))
+    const result: FileEntry[] = []
 
-    return pool.filter((file) => {
+    for (const file of pool) {
       const key = normalizePathKey(file.path)
       const bms = bookmarks[key] || []
-      if (bms.length === 0) return false
-      if (selectedBookmarkTagIds.size === 0) return true
-      return bms.some((bm) =>
-        matchesTagSet(bm.tagIds || [], selectedBookmarkTagIds, tagById, filterLogic)
-      )
-    })
+      if (bms.length === 0) continue
+
+      const sortedBms = [...bms].sort((a, b) => a.startTime - b.startTime)
+      for (const bm of sortedBms) {
+        if (
+          selectedBookmarkTagIds.size > 0 &&
+          !matchesTagSet(bm.tagIds || [], selectedBookmarkTagIds, tagById, filterLogic)
+        ) {
+          continue
+        }
+        result.push({
+          ...file,
+          entryKey: `${file.path}::bm::${bm.id}`,
+          bookmarkId: bm.id,
+          bookmarkStartTime: bm.startTime,
+          bookmarkEndTime: bm.endTime,
+          bookmarkLabel: bm.label
+        })
+      }
+    }
+
+    return result
   },
 
   computeFilteredFiles: () => {
@@ -843,8 +868,8 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       }
       const vs = useExplorerStore.getState().viewSource
       if (vs === 'tags' || vs === 'bookmarks') {
-        const currentSelected = useExplorerStore.getState().selectedFile?.path
-        get().syncExplorerWithTagView(currentSelected)
+        const sel = useExplorerStore.getState().selectedFile
+        get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
       }
       return res.actionPerformed
     }
@@ -873,16 +898,47 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       }
       const vs = useExplorerStore.getState().viewSource
       if (vs === 'tags' || vs === 'bookmarks') {
-        const currentSelected = useExplorerStore.getState().selectedFile?.path
-        get().syncExplorerWithTagView(currentSelected)
+        const sel = useExplorerStore.getState().selectedFile
+        get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
       }
       return true
     }
     return false
   },
 
+  clearTagsFromBookmarks: async (targets: { filePath: string; bookmarkId: string }[]) => {
+    if (targets.length === 0) return false
+    if (typeof window !== 'undefined' && window.electronAPI?.setBookmarkTags) {
+      let modified = false
+      for (const t of targets) {
+        const prevList = get().bookmarks[normalizePathKey(t.filePath)] || []
+        const before = [...(prevList.find((b) => b.id === t.bookmarkId)?.tagIds || [])]
+        if (before.length === 0) continue
+        await window.electronAPI.setBookmarkTags(t.filePath, t.bookmarkId, [])
+        modified = true
+        useUndoStore.getState().pushExplorerUndo({
+          id: `bmclear-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'bookmark-tags',
+          label: '북마크 태그 전체 삭제',
+          filePath: t.filePath,
+          bookmarkId: t.bookmarkId,
+          before,
+          after: []
+        })
+      }
+      await get().loadTagDb()
+      const vs = useExplorerStore.getState().viewSource
+      if (vs === 'tags' || vs === 'bookmarks') {
+        const sel = useExplorerStore.getState().selectedFile
+        get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
+      }
+      return modified
+    }
+    return false
+  },
+
   cycleTagTypeOnFiles: async (files: FileEntry[], typeId: string) => {
-    if (files.length === 0) return null
+    if (files.length === 0) return { appliedTag: null, clearedType: false }
     if (typeof window !== 'undefined' && window.electronAPI?.cycleTagTypeOnFiles) {
       const prevMap = get().fileTags
       const before = files.map((file) => ({
@@ -891,28 +947,30 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       }))
       const res = await window.electronAPI.cycleTagTypeOnFiles(files, typeId)
       await get().loadTagDb()
-      if (res.appliedTag) {
+      const clearedType = Boolean(res.clearedType)
+      if (res.appliedTag || clearedType) {
         const nextMap = get().fileTags
         const after = files.map((file) => ({
           file,
           tagIds: [...(nextMap[normalizePathKey(file.path)] || [])]
         }))
+        const typeName = get().tagTypes.find((tt) => tt.id === typeId)?.name || '타입'
         useUndoStore.getState().pushExplorerUndo({
           id: `fcycle-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           kind: 'file-tags',
-          label: `타입 순환: ${res.appliedTag.name}`,
+          label: res.appliedTag ? `타입 순환: ${res.appliedTag.name}` : `타입 해제: ${typeName}`,
           before,
           after
         })
       }
       const vs = useExplorerStore.getState().viewSource
       if (vs === 'tags' || vs === 'bookmarks') {
-        const currentSelected = useExplorerStore.getState().selectedFile?.path
-        get().syncExplorerWithTagView(currentSelected)
+        const sel = useExplorerStore.getState().selectedFile
+        get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
       }
-      return res.appliedTag
+      return { appliedTag: res.appliedTag, clearedType }
     }
-    return null
+    return { appliedTag: null, clearedType: false }
   },
 
   applyTagToBookmark: async (
@@ -941,8 +999,8 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       }
       const vs = useExplorerStore.getState().viewSource
       if (vs === 'tags' || vs === 'bookmarks') {
-        const currentSelected = useExplorerStore.getState().selectedFile?.path
-        get().syncExplorerWithTagView(currentSelected)
+        const sel = useExplorerStore.getState().selectedFile
+        get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
       }
       return res.actionPerformed
     }
@@ -955,12 +1013,16 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       const before = [...(prevList.find((b) => b.id === bookmarkId)?.tagIds || [])]
       const res = await window.electronAPI.cycleTagTypeOnBookmark(filePath, bookmarkId, typeId)
       await get().loadTagDb()
-      if (res.appliedTag && res.bookmark) {
+      const clearedType = Boolean(res.clearedType)
+      if ((res.appliedTag || clearedType) && res.bookmark) {
         const after = [...(res.bookmark.tagIds || [])]
+        const typeName = get().tagTypes.find((tt) => tt.id === typeId)?.name || '타입'
         useUndoStore.getState().pushExplorerUndo({
           id: `bmcycle-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           kind: 'bookmark-tags',
-          label: `북마크 타입 순환: ${res.appliedTag.name}`,
+          label: res.appliedTag
+            ? `북마크 타입 순환: ${res.appliedTag.name}`
+            : `북마크 타입 해제: ${typeName}`,
           filePath,
           bookmarkId,
           before,
@@ -969,12 +1031,12 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       }
       const vs = useExplorerStore.getState().viewSource
       if (vs === 'tags' || vs === 'bookmarks') {
-        const currentSelected = useExplorerStore.getState().selectedFile?.path
-        get().syncExplorerWithTagView(currentSelected)
+        const sel = useExplorerStore.getState().selectedFile
+        get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
       }
-      return res.appliedTag
+      return { appliedTag: res.appliedTag, clearedType }
     }
-    return null
+    return { appliedTag: null, clearedType: false }
   },
 
   applyTagSlotToSelectedFiles: async (slotId: number, advanceAfter = false) => {
@@ -996,37 +1058,67 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     const explorer = useExplorerStore.getState()
     const cycleTypeId = parseTagTypeSlotId(slotValue)
 
+    // Collect selected bookmark targets when in bookmarks tab or when a bookmark is explicitly selected
+    const selectedBmEntries =
+      explorer.viewSource === 'bookmarks'
+        ? explorer.files.filter(
+            (f) => Boolean(f.bookmarkId) && explorer.selectedFilePaths.has(getEntrySelectionKey(f))
+          )
+        : []
+    const bookmarkTargets: { filePath: string; bookmarkId: string }[] =
+      selectedBmEntries.length > 0
+        ? selectedBmEntries.map((f) => ({ filePath: f.path, bookmarkId: f.bookmarkId! }))
+        : selectedBookmark &&
+            explorer.selectedFile &&
+            normalizePathKey(selectedBookmark.filePath) === normalizePathKey(explorer.selectedFile.path)
+          ? [{ filePath: selectedBookmark.filePath, bookmarkId: selectedBookmark.bookmarkId }]
+          : []
+
     if (cycleTypeId) {
       const tagType = tagTypes.find((tt) => tt.id === cycleTypeId)
       if (!tagType) return
 
-      if (
-        selectedBookmark &&
-        explorer.selectedFile &&
-        normalizePathKey(selectedBookmark.filePath) === normalizePathKey(explorer.selectedFile.path)
-      ) {
-        const appliedTag = await cycleTagTypeOnBookmark(
-          selectedBookmark.filePath,
-          selectedBookmark.bookmarkId,
-          cycleTypeId
-        )
-        if (appliedTag) {
-          setHighlightedTagSlot(slotId, 'add', `★ ↻ ${appliedTag.name}`)
+      if (bookmarkTargets.length > 0) {
+        let lastResult: { appliedTag: Tag | null; clearedType: boolean } = {
+          appliedTag: null,
+          clearedType: false
+        }
+        for (const t of bookmarkTargets) {
+          lastResult = await cycleTagTypeOnBookmark(t.filePath, t.bookmarkId, cycleTypeId)
+        }
+        if (lastResult.appliedTag) {
+          setHighlightedTagSlot(slotId, 'add', `★ ↻ ${lastResult.appliedTag.name}`)
+        } else if (lastResult.clearedType) {
+          setHighlightedTagSlot(slotId, 'remove', '★ ↻ 해제')
         } else {
           showToast(`'${tagType.name}' 타입에 등록된 태그가 없습니다.`)
+        }
+        if (advanceAfter && explorer.files.length > 1) {
+          explorer.nextFile()
         }
         return
       }
 
-      let targetFiles = explorer.files.filter((f) => explorer.selectedFilePaths.has(f.path))
+      const rawTargetFiles = explorer.files.filter((f) =>
+        explorer.selectedFilePaths.has(getEntrySelectionKey(f))
+      )
+      const seenPaths = new Set<string>()
+      let targetFiles = rawTargetFiles.filter((f) => {
+        const k = normalizePathKey(f.path)
+        if (seenPaths.has(k)) return false
+        seenPaths.add(k)
+        return true
+      })
       if (targetFiles.length === 0 && explorer.selectedFile) {
         targetFiles = [explorer.selectedFile]
       }
       if (targetFiles.length === 0) return
 
-      const appliedTag = await cycleTagTypeOnFiles(targetFiles, cycleTypeId)
-      if (appliedTag) {
-        setHighlightedTagSlot(slotId, 'add', `↻ ${appliedTag.name}`)
+      const res = await cycleTagTypeOnFiles(targetFiles, cycleTypeId)
+      if (res.appliedTag) {
+        setHighlightedTagSlot(slotId, 'add', `↻ ${res.appliedTag.name}`)
+      } else if (res.clearedType) {
+        setHighlightedTagSlot(slotId, 'remove', '↻ 해제')
       } else {
         showToast(`'${tagType.name}' 타입에 등록된 태그가 없습니다.`)
       }
@@ -1041,25 +1133,37 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     const tag = tags.find((t) => t.id === tagId)
     if (!tag) return
 
-    // If a bookmark is currently selected for the active file, tag that bookmark!
-    if (
-      selectedBookmark &&
-      explorer.selectedFile &&
-      normalizePathKey(selectedBookmark.filePath) === normalizePathKey(explorer.selectedFile.path)
-    ) {
-      const actionPerformed = await applyTagToBookmark(
-        selectedBookmark.filePath,
-        selectedBookmark.bookmarkId,
-        tagId,
-        advanceAfter ? 'add' : 'toggle'
-      )
-      if (actionPerformed) {
-        setHighlightedTagSlot(slotId, actionPerformed, `★ ${tag.name}`)
+    // Tag selected bookmark(s) when in bookmark mode/selection
+    if (bookmarkTargets.length > 0) {
+      let lastAction: 'add' | 'remove' | null = null
+      for (const t of bookmarkTargets) {
+        const act = await applyTagToBookmark(
+          t.filePath,
+          t.bookmarkId,
+          tagId,
+          advanceAfter ? 'add' : 'toggle'
+        )
+        if (act) lastAction = act
+      }
+      if (lastAction) {
+        setHighlightedTagSlot(slotId, lastAction, `★ ${tag.name}`)
+      }
+      if (advanceAfter && explorer.files.length > 1) {
+        explorer.nextFile()
       }
       return
     }
 
-    let targetFiles = explorer.files.filter((f) => explorer.selectedFilePaths.has(f.path))
+    const rawTargetFiles = explorer.files.filter((f) =>
+      explorer.selectedFilePaths.has(getEntrySelectionKey(f))
+    )
+    const seenPaths = new Set<string>()
+    let targetFiles = rawTargetFiles.filter((f) => {
+      const k = normalizePathKey(f.path)
+      if (seenPaths.has(k)) return false
+      seenPaths.add(k)
+      return true
+    })
     if (targetFiles.length === 0 && explorer.selectedFile) {
       targetFiles = [explorer.selectedFile]
     }

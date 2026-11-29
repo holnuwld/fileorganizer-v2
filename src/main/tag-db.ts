@@ -790,11 +790,12 @@ export class TagDbService {
   /**
    * Cycle through tags inside a TagType on the target file(s), keeping exactly
    * one tag from that TagType active while preserving tags from all other types.
+   * When the last tag in the TagType is already active, tapping again clears that TagType.
    */
   public cycleTagTypeOnFiles(
     files: FileEntry[],
     typeId: string
-  ): { appliedTag: Tag | null; updatedPaths: string[] } {
+  ): { appliedTag: Tag | null; updatedPaths: string[]; clearedType?: boolean } {
     const db = this.loadDb()
     if (!files || files.length === 0) {
       return { appliedTag: null, updatedPaths: [] }
@@ -815,8 +816,8 @@ export class TagDbService {
     const primaryKey = normalizePathKey(files[0].path)
     const primaryTags = db.fileTags[primaryKey] || []
     const curIdx = typeTags.findIndex((t) => primaryTags.includes(t.id))
-    const nextIdx = curIdx >= 0 ? (curIdx + 1) % typeTags.length : 0
-    const appliedTag = typeTags[nextIdx]
+    const shouldClear = curIdx === typeTags.length - 1
+    const appliedTag = shouldClear ? null : typeTags[curIdx >= 0 ? curIdx + 1 : 0]
 
     const nextFileTags = { ...db.fileTags }
     const nextKnownFiles = { ...db.knownFiles }
@@ -837,7 +838,13 @@ export class TagDbService {
       const key = normalizePathKey(file.path)
       nextKnownFiles[key] = file
       const filtered = (nextFileTags[key] || []).filter((id) => !typeTagIdSet.has(id))
-      nextFileTags[key] = [...filtered, appliedTag.id]
+      if (appliedTag) {
+        nextFileTags[key] = [...filtered, appliedTag.id]
+      } else if (filtered.length > 0) {
+        nextFileTags[key] = filtered
+      } else {
+        delete nextFileTags[key]
+      }
       this.recordFingerprintIntoMaps(file.path, key, nextFingerprints, nextFingerprintMeta)
       updatedPaths.push(file.path)
     }
@@ -850,7 +857,7 @@ export class TagDbService {
       fingerprintMetadata: nextFingerprintMeta
     })
 
-    return { appliedTag, updatedPaths }
+    return { appliedTag, updatedPaths, clearedType: shouldClear }
   }
 
   public clearTagsFromFiles(files: FileEntry[]): string[] {
@@ -1147,7 +1154,7 @@ export class TagDbService {
     filePath: string,
     bookmarkId: string,
     typeId: string
-  ): { appliedTag: Tag | null; bookmark: VideoBookmark | null } {
+  ): { appliedTag: Tag | null; bookmark: VideoBookmark | null; clearedType?: boolean } {
     const db = this.loadDb()
     const key = normalizePathKey(filePath)
     const list = db.bookmarks[key]
@@ -1170,12 +1177,17 @@ export class TagDbService {
     const typeTagIdSet = new Set(typeTags.map((t) => t.id))
     const currentTags = target.tagIds || []
     const curIdx = typeTags.findIndex((t) => currentTags.includes(t.id))
-    const nextIdx = curIdx >= 0 ? (curIdx + 1) % typeTags.length : 0
-    const appliedTag = typeTags[nextIdx]
+    const shouldClear = curIdx === typeTags.length - 1
+    const appliedTag = shouldClear ? null : typeTags[curIdx >= 0 ? curIdx + 1 : 0]
 
+    const remaining = currentTags.filter((id) => !typeTagIdSet.has(id))
+    const nextTagIds = appliedTag ? [...remaining, appliedTag.id] : remaining
     const updatedBookmark: VideoBookmark = {
       ...target,
-      tagIds: [...currentTags.filter((id) => !typeTagIdSet.has(id)), appliedTag.id]
+      tagIds: nextTagIds
+    }
+    if (nextTagIds.length === 0) {
+      delete updatedBookmark.tagIds
     }
 
     const nextFingerprints = { ...(db.fileFingerprints || {}) }
@@ -1191,7 +1203,7 @@ export class TagDbService {
       fileFingerprints: nextFingerprints,
       fingerprintMetadata: nextFingerprintMeta
     })
-    return { appliedTag, bookmark: updatedBookmark }
+    return { appliedTag, bookmark: updatedBookmark, clearedType: shouldClear }
   }
 
   /**
