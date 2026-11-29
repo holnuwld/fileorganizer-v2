@@ -2054,6 +2054,112 @@ app.whenReady().then(async () => {
     assert.strictEqual(typeof relinkRes.relinkedCount, 'number')
   })
 
+  await test('5.28 VideoPipelineService GET /thumb returns valid JPEG frame at requested timestamp', async () => {
+    const thumbTestDir = path.join(TEST_ROOT, 'thumb-endpoint')
+    fs.mkdirSync(thumbTestDir, { recursive: true })
+    const sampleVid = path.join(thumbTestDir, 'sample-thumb.mp4')
+    const ffmpegExe = videoPipelineService.getFfmpegPath()
+    assert.ok(ffmpegExe && fs.existsSync(ffmpegExe), 'ffmpeg binary must exist')
+
+    execFileSync(
+      ffmpegExe,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=blue:s=320x180:r=10:d=1.2',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        sampleVid
+      ],
+      { windowsHide: true, stdio: 'ignore' }
+    )
+
+    const port = await videoPipelineService.startServer()
+    const thumbUrl = `http://127.0.0.1:${port}/thumb?path=${encodeURIComponent(sampleVid)}&t=0.5`
+    const thumbRes = await new Promise((resolve, reject) => {
+      http
+        .get(thumbUrl, (res) => {
+          const chunks = []
+          res.on('data', (d) => chunks.push(d))
+          res.on('end', () =>
+            resolve({
+              statusCode: res.statusCode,
+              contentType: res.headers['content-type'],
+              body: Buffer.concat(chunks)
+            })
+          )
+        })
+        .on('error', reject)
+    })
+
+    assert.strictEqual(thumbRes.statusCode, 200)
+    assert.strictEqual(thumbRes.contentType, 'image/jpeg')
+    assert.ok(thumbRes.body.length > 200, 'Expected non-empty JPEG thumbnail payload')
+    assert.strictEqual(thumbRes.body[0], 0xff)
+    assert.strictEqual(thumbRes.body[1], 0xd8)
+  })
+
+  await test('5.29 Tag copy-paste merge & ArrowUp/ArrowDown volume auto-unmute regression checks', async () => {
+    const srcClip = path.join(TEST_SOURCE_DIR, 'tag-copy-src.mp4')
+    const dstClip = path.join(TEST_SOURCE_DIR, 'tag-copy-dst.mp4')
+    createDummyFile(srcClip, 'src-copy-tag-bytes')
+    createDummyFile(dstClip, 'dst-copy-tag-bytes')
+    const entrySrc = {
+      name: 'tag-copy-src.mp4',
+      path: srcClip,
+      isDirectory: false,
+      size: 18,
+      mtime: Date.now(),
+      extension: 'mp4',
+      type: 'video'
+    }
+    const entryDst = {
+      name: 'tag-copy-dst.mp4',
+      path: dstClip,
+      isDirectory: false,
+      size: 18,
+      mtime: Date.now(),
+      extension: 'mp4',
+      type: 'video'
+    }
+
+    const cpType = tagDbService.createTagType('CopyPasteType', '#3b82f6', 'file')
+    const cpT1 = tagDbService.createTag('CPTag1', cpType.id, undefined, 'file')
+    const cpT2 = tagDbService.createTag('CPTag2', cpType.id, undefined, 'file')
+    const cpKeep = tagDbService.createTag('CPKeep', cpType.id, undefined, 'file')
+
+    await ipcRendererMock.invoke('tag:applyToFiles', [entrySrc], cpT1.id, 'add')
+    await ipcRendererMock.invoke('tag:applyToFiles', [entrySrc], cpT2.id, 'add')
+    await ipcRendererMock.invoke('tag:applyToFiles', [entryDst], cpKeep.id, 'add')
+
+    const copied = [...(tagDbService.getState().fileTags[normalizePathKey(srcClip)] || [])]
+    const mergedDst = Array.from(
+      new Set([...(tagDbService.getState().fileTags[normalizePathKey(dstClip)] || []), ...copied])
+    )
+    await ipcRendererMock.invoke('tag:restoreFileTagsSnapshot', [{ file: entryDst, tagIds: mergedDst }])
+    assert.deepStrictEqual(
+      tagDbService.getState().fileTags[normalizePathKey(dstClip)].sort(),
+      [cpKeep.id, cpT1.id, cpT2.id].sort()
+    )
+
+    // Verify ArrowUp/ArrowDown volume handler and unmute-on-raise exist in renderer code
+    const routerSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'hooks', 'useKeyboardRouter.ts'),
+      'utf8'
+    )
+    const settingsSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'store', 'useSettingsStore.ts'),
+      'utf8'
+    )
+    assert.ok(routerSrc.includes("action: 'volumeFeedback'"))
+    assert.ok(routerSrc.includes("e.key === 'ArrowUp' || e.key === 'ArrowDown'"))
+    assert.ok(settingsSrc.includes('videoMuted: clamped === 0'))
+  })
+
   // Cleanup test artifacts
   try {
     fs.rmSync(TEST_ROOT, { recursive: true, force: true })

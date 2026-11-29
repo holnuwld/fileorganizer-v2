@@ -441,6 +441,23 @@ export function useKeyboardRouter() {
         }
       }
 
+      // 9-B. Plain ArrowUp / ArrowDown adjusts video preview volume (±5%)
+      if (!e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault()
+          const currentVol = settings.videoMuted ? 0 : settings.videoVolume
+          const delta = e.key === 'ArrowUp' ? 0.05 : -0.05
+          const nextVol = Math.max(0, Math.min(1, Math.round((currentVol + delta) * 100) / 100))
+          void settingsStore.setVideoVolume(nextVol)
+          window.dispatchEvent(
+            new CustomEvent('media-command', {
+              detail: { action: 'volumeFeedback', volume: nextVol }
+            })
+          )
+          return
+        }
+      }
+
       // 10. Ctrl + Arrow Keys for Folder Contents Navigation (2D Grid & Details)
       if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
         if (e.key === 'ArrowDown') {

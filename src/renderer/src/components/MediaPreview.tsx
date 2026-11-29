@@ -68,7 +68,16 @@ export const MediaPreview: React.FC = () => {
   const [currentTime, setCurrentTime] = useState<number>(0)
   const [duration, setDuration] = useState<number>(0)
   const [isScrubbing, setIsScrubbing] = useState<boolean>(false)
-  const [hoverSeekInfo, setHoverSeekInfo] = useState<{ ratio: number; time: number } | null>(null)
+  const [hoverSeekInfo, setHoverSeekInfo] = useState<{
+    ratio: number
+    time: number
+    showThumb?: boolean
+  } | null>(null)
+  const [hoverThumbUrl, setHoverThumbUrl] = useState<string | null>(null)
+  const hoverThumbCacheRef = useRef<Map<number, string>>(new Map())
+  const hoverVideoRef = useRef<HTMLVideoElement | null>(null)
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hoverAbortRef = useRef<AbortController | null>(null)
 
   // Bookmark range pending state
   const [pendingRangeStart, setPendingRangeStart] = useState<number | null>(null)
@@ -134,6 +143,17 @@ export const MediaPreview: React.FC = () => {
     setIsPlaying(false)
     setVideoError(null)
     setHoverSeekInfo(null)
+    setHoverThumbUrl(null)
+    hoverThumbCacheRef.current.forEach((url) => {
+      if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+    })
+    hoverThumbCacheRef.current.clear()
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+    hoverAbortRef.current?.abort()
+    hoverAbortRef.current = null
     setPendingRange(null)
     if (selectedFile?.bookmarkId) {
       setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: selectedFile.bookmarkId })
@@ -501,8 +521,15 @@ export const MediaPreview: React.FC = () => {
         action: string
         seconds?: number
         frames?: number
+        volume?: number
       }>
-      const { action, seconds, frames } = customEvent.detail
+      const { action, seconds, frames, volume } = customEvent.detail
+
+      if (action === 'volumeFeedback' && typeof volume === 'number') {
+        const pct = Math.round(volume * 100)
+        showHudBanner(pct <= 0 ? '음소거 (0%)' : `볼륨 ${pct}%`, 850)
+        return
+      }
 
       if (!videoRef.current || selectedFile?.type !== 'video') return
 
@@ -556,6 +583,128 @@ export const MediaPreview: React.FC = () => {
       if (seekBannerTimer.current) clearTimeout(seekBannerTimer.current)
     }
   }, [selectedFile, videoError])
+
+  // Timeline playbar hover thumbnail generator (offscreen HW <video> canvas OR /thumb FFmpeg endpoint)
+  useEffect(() => {
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+    hoverAbortRef.current?.abort()
+    hoverAbortRef.current = null
+
+    if (
+      !hoverSeekInfo ||
+      !hoverSeekInfo.showThumb ||
+      !selectedFile ||
+      selectedFile.type !== 'video' ||
+      videoError ||
+      effectiveDuration <= 0
+    ) {
+      setHoverThumbUrl(null)
+      return
+    }
+
+    const step = effectiveDuration > 600 ? 2 : effectiveDuration > 180 ? 1 : 0.5
+    const bucket = Number((Math.round(hoverSeekInfo.time / step) * step).toFixed(2))
+    const cached = hoverThumbCacheRef.current.get(bucket)
+    if (cached) {
+      setHoverThumbUrl(cached)
+      return
+    }
+
+    let cancelled = false
+
+    const cacheThumb = (key: number, url: string) => {
+      const cache = hoverThumbCacheRef.current
+      if (cache.size >= 90) {
+        const firstKey = cache.keys().next().value
+        if (firstKey !== undefined) {
+          const oldUrl = cache.get(firstKey)
+          if (oldUrl?.startsWith('blob:')) URL.revokeObjectURL(oldUrl)
+          cache.delete(firstKey)
+        }
+      }
+      cache.set(key, url)
+      if (!cancelled) setHoverThumbUrl(url)
+    }
+
+    const fetchViaFfmpegThumb = async () => {
+      if (!probeInfo?.streamUrl || cancelled) return
+      try {
+        const origin = new URL(probeInfo.streamUrl).origin
+        const thumbApiUrl = `${origin}/thumb?path=${encodeURIComponent(selectedFile.path)}&t=${bucket.toFixed(2)}`
+        const ac = new AbortController()
+        hoverAbortRef.current = ac
+        const resp = await fetch(thumbApiUrl, { signal: ac.signal })
+        if (!resp.ok || cancelled) return
+        const blob = await resp.blob()
+        if (cancelled || blob.size === 0) return
+        const objUrl = URL.createObjectURL(blob)
+        cacheThumb(bucket, objUrl)
+      } catch {
+        // aborted or unavailable
+      }
+    }
+
+    hoverTimerRef.current = setTimeout(() => {
+      if (cancelled) return
+      const hv = hoverVideoRef.current
+      if (activeDecodeMode === 'hw-direct' && hv && hv.readyState >= 1) {
+        const onSeeked = () => {
+          hv.removeEventListener('seeked', onSeeked)
+          if (cancelled) return
+          try {
+            const vw = hv.videoWidth || 160
+            const vh = hv.videoHeight || 90
+            const w = 160
+            const h = Math.max(2, Math.round((vh / vw) * w))
+            const canvas = document.createElement('canvas')
+            canvas.width = w
+            canvas.height = h
+            const ctx = canvas.getContext('2d')
+            if (ctx) {
+              ctx.drawImage(hv, 0, 0, w, h)
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.7)
+              cacheThumb(bucket, dataUrl)
+              return
+            }
+          } catch {
+            // fallback below
+          }
+          void fetchViaFfmpegThumb()
+        }
+        hv.addEventListener('seeked', onSeeked, { once: true })
+        try {
+          hv.currentTime = bucket
+        } catch {
+          hv.removeEventListener('seeked', onSeeked)
+          void fetchViaFfmpegThumb()
+        }
+      } else {
+        void fetchViaFfmpegThumb()
+      }
+    }, 70)
+
+    return () => {
+      cancelled = true
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current)
+        hoverTimerRef.current = null
+      }
+      hoverAbortRef.current?.abort()
+      hoverAbortRef.current = null
+    }
+  }, [
+    hoverSeekInfo?.time,
+    hoverSeekInfo?.showThumb,
+    selectedFile?.path,
+    selectedFile?.type,
+    activeDecodeMode,
+    effectiveDuration,
+    probeInfo?.streamUrl,
+    videoError
+  ])
 
   // Update video volume/mute when store settings change
   useEffect(() => {
@@ -734,14 +883,18 @@ export const MediaPreview: React.FC = () => {
     window.addEventListener('mouseup', handleMouseUp)
   }
 
-  const updateHoverSeekFromElement = (el: HTMLElement | null, clientX: number) => {
+  const updateHoverSeekFromElement = (
+    el: HTMLElement | null,
+    clientX: number,
+    showThumb = false
+  ) => {
     if (!el || !videoRef.current || videoError) return
     const dur = effectiveDuration || videoRef.current.duration || 0
     if (dur <= 0 || !Number.isFinite(dur)) return
     const rect = el.getBoundingClientRect()
     if (rect.width <= 0) return
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
-    setHoverSeekInfo({ ratio, time: ratio * dur })
+    setHoverSeekInfo({ ratio, time: ratio * dur, showThumb })
   }
 
   if (!selectedFile) {
@@ -764,6 +917,9 @@ export const MediaPreview: React.FC = () => {
           </div>
           <div>
             <span className="text-sky-400 font-mono">← → / , .</span> : 영상 탐색(±5초) / 프레임 이동
+          </div>
+          <div>
+            <span className="text-sky-400 font-mono">↑ / ↓</span> : 동영상 볼륨 조절 (±5%)
           </div>
           <div>
             <span className="text-zinc-300 font-mono">Ctrl + 방향키</span> : 탐색기 파일 이동
@@ -1018,6 +1174,16 @@ export const MediaPreview: React.FC = () => {
                     useShaderCanvas ? 'opacity-0' : ''
                   }`}
                 />
+                {activeDecodeMode === 'hw-direct' && (
+                  <video
+                    ref={hoverVideoRef}
+                    src={mediaUrl}
+                    muted
+                    preload="metadata"
+                    crossOrigin="anonymous"
+                    className="hidden"
+                  />
+                )}
                 {useShaderCanvas && (
                   <div className="absolute inset-0 pointer-events-none">
                     <VideoShaderCanvas
@@ -1054,23 +1220,49 @@ export const MediaPreview: React.FC = () => {
       {/* Video Player Bottom Control Bar */}
       {selectedFile.type === 'video' && (
         <div className="bg-zinc-900/90 border-t border-zinc-800 px-2.5 pt-1 pb-2.5 flex flex-col gap-1.5">
-          {/* Timeline Bar (Hover line + timestamp pill + Slim Red Bookmark Markers) */}
+          {/* Timeline Bar (Hover line + thumbnail preview tooltip + Slim Red Bookmark Markers) */}
           <div
             ref={timelineRef}
             onMouseDown={(e) => startScrubFromElement(timelineRef.current, e)}
-            onMouseMove={(e) => updateHoverSeekFromElement(timelineRef.current, e.clientX)}
+            onMouseMove={(e) => updateHoverSeekFromElement(timelineRef.current, e.clientX, true)}
             onMouseLeave={() => setHoverSeekInfo(null)}
             className="focus-guard py-2 cursor-pointer group relative"
           >
-            {/* Hover timestamp pill strictly above playbar */}
+            {/* Hover thumbnail + timestamp preview card strictly above playbar */}
             {hoverSeekInfo && effectiveDuration > 0 && (
               <div
                 style={{
-                  left: `${Math.max(5, Math.min(95, hoverSeekInfo.ratio * 100))}%`
+                  left: `${
+                    hoverSeekInfo.showThumb
+                      ? Math.max(14, Math.min(86, hoverSeekInfo.ratio * 100))
+                      : Math.max(5, Math.min(95, hoverSeekInfo.ratio * 100))
+                  }%`
                 }}
-                className="absolute -top-5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/90 border border-white/20 text-[10px] font-mono text-white pointer-events-none shadow z-40"
+                className="absolute bottom-full mb-1.5 -translate-x-1/2 pointer-events-none z-40 flex flex-col items-center"
               >
-                {formatDuration(hoverSeekInfo.time)}
+                {hoverSeekInfo.showThumb && (
+                  <div className="w-36 rounded-lg overflow-hidden bg-zinc-950 border border-zinc-700/90 shadow-2xl">
+                    <div className="w-full h-20 bg-zinc-900 flex items-center justify-center overflow-hidden">
+                      {hoverThumbUrl ? (
+                        <img
+                          src={hoverThumbUrl}
+                          alt="미리보기"
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <Film className="w-5 h-5 text-zinc-600 animate-pulse" />
+                      )}
+                    </div>
+                    <div className="px-1.5 py-0.5 bg-black/90 text-center text-[10px] font-mono text-white border-t border-zinc-800">
+                      {formatDuration(hoverSeekInfo.time)}
+                    </div>
+                  </div>
+                )}
+                {!hoverSeekInfo.showThumb && (
+                  <div className="px-1.5 py-0.5 rounded bg-black/90 border border-white/20 text-[10px] font-mono text-white shadow">
+                    {formatDuration(hoverSeekInfo.time)}
+                  </div>
+                )}
               </div>
             )}
 

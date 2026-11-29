@@ -113,6 +113,7 @@ interface TagStoreState extends TagDatabaseState {
   showBookmarksOnly: boolean
   showUntaggedOnly: boolean
   selectedBookmark: { filePath: string; bookmarkId: string } | null
+  copiedTagClipboard: { scope: 'file' | 'bookmark'; tagIds: string[] } | null
   randomPlayEnabled: boolean
   randomRangeBookmarksOnly: boolean
   activePlaybackRange: ActivePlaybackRange | null
@@ -193,6 +194,10 @@ interface TagStoreState extends TagDatabaseState {
   ) => Promise<'add' | 'remove' | null>
   clearTagsFromFiles: (files: FileEntry[]) => Promise<boolean>
   clearTagsFromBookmarks: (targets: { filePath: string; bookmarkId: string }[]) => Promise<boolean>
+  copyTagIds: (tagIds: string[], scope: 'file' | 'bookmark') => void
+  clearCopiedTagClipboard: () => void
+  pasteTagsToFiles: (files: FileEntry[]) => Promise<boolean>
+  pasteTagsToBookmarks: (targets: { filePath: string; bookmarkId: string }[]) => Promise<boolean>
   cycleTagTypeOnFiles: (
     files: FileEntry[],
     typeId: string
@@ -262,6 +267,7 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
   showBookmarksOnly: false,
   showUntaggedOnly: false,
   selectedBookmark: null,
+  copiedTagClipboard: null,
   randomPlayEnabled: false,
   randomRangeBookmarksOnly: false,
   activePlaybackRange: null,
@@ -933,6 +939,113 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
         get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
       }
       return modified
+    }
+    return false
+  },
+
+  copyTagIds: (tagIds: string[], scope: 'file' | 'bookmark') => {
+    const unique = Array.from(new Set(tagIds)).filter(Boolean)
+    if (unique.length === 0) return
+    set({ copiedTagClipboard: { scope, tagIds: unique } })
+    get().showToast(
+      `${unique.length}개 태그 복사됨 — 다른 항목 선택 후 '태그 붙여넣기'를 클릭하세요`
+    )
+  },
+
+  clearCopiedTagClipboard: () => {
+    set({ copiedTagClipboard: null })
+  },
+
+  pasteTagsToFiles: async (files: FileEntry[]) => {
+    const clip = get().copiedTagClipboard
+    if (!clip || clip.scope !== 'file' || clip.tagIds.length === 0 || files.length === 0) {
+      return false
+    }
+    const validFileTagIds = new Set(
+      get()
+        .tags.filter((t) => (t.scope || 'file') === 'file')
+        .map((t) => t.id)
+    )
+    const toApply = clip.tagIds.filter((tid) => validFileTagIds.has(tid))
+    if (toApply.length === 0) {
+      get().showToast('붙여넣을 수 있는 유효한 파일 태그가 없습니다.')
+      return false
+    }
+
+    const prevMap = get().fileTags
+    const before = files.map((file) => ({
+      file,
+      tagIds: [...(prevMap[normalizePathKey(file.path)] || [])]
+    }))
+    const after = files.map((file) => {
+      const existing = prevMap[normalizePathKey(file.path)] || []
+      return {
+        file,
+        tagIds: Array.from(new Set([...existing, ...toApply]))
+      }
+    })
+
+    if (typeof window !== 'undefined' && window.electronAPI?.restoreFileTagsSnapshot) {
+      await window.electronAPI.restoreFileTagsSnapshot(after)
+      await get().loadTagDb()
+      useUndoStore.getState().pushExplorerUndo({
+        id: `fpaste-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'file-tags',
+        label: `태그 붙여넣기 (${files.length}개)`,
+        before,
+        after
+      })
+      const vs = useExplorerStore.getState().viewSource
+      if (vs === 'tags' || vs === 'bookmarks') {
+        const sel = useExplorerStore.getState().selectedFile
+        get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
+      }
+      get().showToast(`${toApply.length}개 태그를 ${files.length}개 파일에 붙여넣었습니다.`)
+      return true
+    }
+    return false
+  },
+
+  pasteTagsToBookmarks: async (targets: { filePath: string; bookmarkId: string }[]) => {
+    const clip = get().copiedTagClipboard
+    if (!clip || clip.scope !== 'bookmark' || clip.tagIds.length === 0 || targets.length === 0) {
+      return false
+    }
+    const validBmTagIds = new Set(
+      get()
+        .tags.filter((t) => (t.scope || 'file') === 'bookmark')
+        .map((t) => t.id)
+    )
+    const toApply = clip.tagIds.filter((tid) => validBmTagIds.has(tid))
+    if (toApply.length === 0) {
+      get().showToast('붙여넣을 수 있는 유효한 북마크 태그가 없습니다.')
+      return false
+    }
+
+    if (typeof window !== 'undefined' && window.electronAPI?.setBookmarkTags) {
+      for (const t of targets) {
+        const prevList = get().bookmarks[normalizePathKey(t.filePath)] || []
+        const before = [...(prevList.find((b) => b.id === t.bookmarkId)?.tagIds || [])]
+        const after = Array.from(new Set([...before, ...toApply]))
+        await window.electronAPI.setBookmarkTags(t.filePath, t.bookmarkId, after)
+        useUndoStore.getState().pushExplorerUndo({
+          id: `bmpaste-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'bookmark-tags',
+          label: `북마크 태그 붙여넣기 (${toApply.length}개)`,
+          filePath: t.filePath,
+          bookmarkId: t.bookmarkId,
+          before,
+          after
+        })
+      }
+      await get().loadTagDb()
+      const vs = useExplorerStore.getState().viewSource
+      if (vs === 'tags' || vs === 'bookmarks') {
+        const sel = useExplorerStore.getState().selectedFile
+        get().syncExplorerWithTagView(sel ? getEntrySelectionKey(sel) : undefined)
+      }
+      get().showToast(`${toApply.length}개 태그를 ${targets.length}개 북마크에 붙여넣었습니다.`)
+      return true
     }
     return false
   },

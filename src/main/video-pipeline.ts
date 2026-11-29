@@ -422,8 +422,142 @@ export class VideoPipelineService {
     return info
   }
 
+  private handleThumbRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    reqUrl: URL
+  ): void {
+    const filePath = reqUrl.searchParams.get('path') || ''
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404)
+      res.end('File not found')
+      return
+    }
+
+    const ffmpeg = this.getFfmpegPath()
+    if (!ffmpeg || !fs.existsSync(ffmpeg)) {
+      res.writeHead(500)
+      res.end('FFmpeg binary not available')
+      return
+    }
+
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'private, max-age=60',
+        'Access-Control-Allow-Origin': '*'
+      })
+      res.end()
+      return
+    }
+
+    const rawT = Number(reqUrl.searchParams.get('t') || '0')
+    const startSec = Number.isFinite(rawT) && rawT > 0 ? rawT : 0
+
+    const args = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-ss',
+      startSec.toFixed(3),
+      '-i',
+      filePath,
+      '-frames:v',
+      '1',
+      '-vf',
+      'scale=160:-2:flags=fast_bilinear',
+      '-q:v',
+      '6',
+      '-f',
+      'image2pipe',
+      '-vcodec',
+      'mjpeg',
+      'pipe:1'
+    ]
+
+    const child = spawn(ffmpeg, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    this.activeProcesses.add(child)
+
+    const timeout = setTimeout(() => {
+      if (this.activeProcesses.has(child)) {
+        this.activeProcesses.delete(child)
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+        if (!res.headersSent) {
+          res.writeHead(504)
+        }
+        if (!res.writableEnded) {
+          res.end()
+        }
+      }
+    }, 4500)
+
+    const chunks: Buffer[] = []
+    child.stdout.on('data', (c: Buffer) => {
+      chunks.push(c)
+    })
+
+    const cleanup = (): void => {
+      clearTimeout(timeout)
+      if (this.activeProcesses.has(child)) {
+        this.activeProcesses.delete(child)
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    req.on('close', cleanup)
+
+    child.on('close', () => {
+      clearTimeout(timeout)
+      this.activeProcesses.delete(child)
+      const buf = Buffer.concat(chunks)
+      if (!res.headersSent) {
+        if (buf.length > 0) {
+          res.writeHead(200, {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': String(buf.length),
+            'Cache-Control': 'private, max-age=60',
+            'Access-Control-Allow-Origin': '*'
+          })
+          res.end(buf)
+        } else {
+          res.writeHead(500)
+          res.end('Thumbnail capture failed')
+        }
+      } else if (!res.writableEnded) {
+        res.end()
+      }
+    })
+
+    child.on('error', (err) => {
+      clearTimeout(timeout)
+      this.activeProcesses.delete(child)
+      console.error('[video-pipeline] thumb ffmpeg error:', err)
+      if (!res.headersSent) {
+        res.writeHead(500)
+      }
+      if (!res.writableEnded) {
+        res.end()
+      }
+    })
+  }
+
   private handleStreamRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
     const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${this.port || 80}`)
+    if (reqUrl.pathname === '/thumb') {
+      this.handleThumbRequest(req, res, reqUrl)
+      return
+    }
     if (reqUrl.pathname !== '/stream') {
       res.writeHead(404)
       res.end('Not found')

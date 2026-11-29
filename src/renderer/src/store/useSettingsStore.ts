@@ -173,7 +173,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const updated = {
       ...get().settings,
       videoVolume: clamped,
-      videoMuted: clamped === 0 ? true : get().settings.videoMuted
+      videoMuted: clamped === 0
     }
     set({ settings: updated })
     try {

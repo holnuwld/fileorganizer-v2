@@ -125,6 +125,11 @@ export const FolderContents: React.FC = () => {
     clearTagsFromFiles,
     applyTagToBookmark,
     clearTagsFromBookmarks,
+    copiedTagClipboard,
+    copyTagIds,
+    clearCopiedTagClipboard,
+    pasteTagsToFiles,
+    pasteTagsToBookmarks,
     deleteBookmark,
     toggleRandomPlay,
     playNextRandom,
@@ -1522,64 +1527,111 @@ export const FolderContents: React.FC = () => {
                 </span>
                 {selectedBms.length === 0 ? (
                   <span className="text-[11px] text-zinc-600">북마크를 선택하세요</span>
-                ) : appliedBmTagEntries.length === 0 ? (
-                  <span className="text-[11px] text-zinc-500">적용된 북마크 태그 없음</span>
                 ) : (
                   <>
-                    {appliedBmTagEntries.map(({ tag, count }) => {
-                      const color = tag.color || typeMap.get(tag.typeId)?.color || '#ef4444'
-                      return (
-                        <span
-                          key={tag.id}
-                          style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
-                        >
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: color }}
-                          />
-                          <span className="max-w-[140px] truncate">{tag.name}</span>
-                          {selectedBms.length > 1 && count < selectedBms.length && (
-                            <span className="text-[10px] text-zinc-400 font-mono">
-                              ({count}/{selectedBms.length})
+                    {appliedBmTagEntries.length === 0 ? (
+                      <span className="text-[11px] text-zinc-500">적용된 북마크 태그 없음</span>
+                    ) : (
+                      <>
+                        {appliedBmTagEntries.map(({ tag, count }) => {
+                          const color = tag.color || typeMap.get(tag.typeId)?.color || '#ef4444'
+                          return (
+                            <span
+                              key={tag.id}
+                              style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: color }}
+                              />
+                              <span className="max-w-[140px] truncate">{tag.name}</span>
+                              {selectedBms.length > 1 && count < selectedBms.length && (
+                                <span className="text-[10px] text-zinc-400 font-mono">
+                                  ({count}/{selectedBms.length})
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  for (const entry of selectedBms) {
+                                    await applyTagToBookmark(
+                                      entry.path,
+                                      entry.bookmarkId!,
+                                      tag.id,
+                                      'remove'
+                                    )
+                                  }
+                                }}
+                                title={`선택된 북마크에서 '${tag.name}' 태그 제거`}
+                                className="text-zinc-400 hover:text-white ml-0.5 transition"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
                             </span>
-                          )}
+                          )
+                        })}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyTagIds(
+                              appliedBmTagEntries.map((e) => e.tag.id),
+                              'bookmark'
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-600/60 text-[11px] text-zinc-200 transition ml-1"
+                          title="현재 북마크에 적용된 태그들을 복사합니다"
+                        >
+                          <Copy className="w-3 h-3 text-blue-400" />
+                          <span>태그 복사</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            clearTagsFromBookmarks(
+                              selectedBms.map((entry) => ({
+                                filePath: entry.path,
+                                bookmarkId: entry.bookmarkId!
+                              }))
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 border border-red-500/40 text-[11px] text-red-200 transition"
+                          title="선택된 북마크의 모든 태그 삭제"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>태그 전체 삭제</span>
+                        </button>
+                      </>
+                    )}
+                    {copiedTagClipboard?.scope === 'bookmark' &&
+                      copiedTagClipboard.tagIds.length > 0 && (
+                        <div className="inline-flex items-center gap-0.5 ml-1">
                           <button
                             type="button"
-                            onClick={async () => {
-                              for (const entry of selectedBms) {
-                                await applyTagToBookmark(
-                                  entry.path,
-                                  entry.bookmarkId!,
-                                  tag.id,
-                                  'remove'
-                                )
-                              }
-                            }}
-                            title={`선택된 북마크에서 '${tag.name}' 태그 제거`}
-                            className="text-zinc-400 hover:text-white ml-0.5 transition"
+                            onClick={() =>
+                              pasteTagsToBookmarks(
+                                selectedBms.map((entry) => ({
+                                  filePath: entry.path,
+                                  bookmarkId: entry.bookmarkId!
+                                }))
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-500/50 text-[11px] text-emerald-200 transition"
+                            title="복사한 북마크 태그를 선택된 북마크에 그대로 붙여넣기"
+                          >
+                            <ClipboardPaste className="w-3 h-3" />
+                            <span>태그 붙여넣기 ({copiedTagClipboard.tagIds.length})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={clearCopiedTagClipboard}
+                            className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition"
+                            title="복사한 태그 비우기"
                           >
                             <X className="w-3 h-3" />
                           </button>
-                        </span>
-                      )
-                    })}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        clearTagsFromBookmarks(
-                          selectedBms.map((entry) => ({
-                            filePath: entry.path,
-                            bookmarkId: entry.bookmarkId!
-                          }))
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 border border-red-500/40 text-[11px] text-red-200 transition ml-1"
-                      title="선택된 북마크의 모든 태그 삭제"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>태그 전체 삭제</span>
-                    </button>
+                        </div>
+                      )}
                   </>
                 )}
               </div>
@@ -1626,48 +1678,88 @@ export const FolderContents: React.FC = () => {
               </span>
               {selectedFilesList.length === 0 ? (
                 <span className="text-[11px] text-zinc-600">파일을 선택하세요</span>
-              ) : appliedTagEntries.length === 0 ? (
-                <span className="text-[11px] text-zinc-500">적용된 태그 없음</span>
               ) : (
                 <>
-                  {appliedTagEntries.map(({ tag, count }) => {
-                    const color = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
-                    return (
-                      <span
-                        key={tag.id}
-                        style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
-                      >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: color }}
-                        />
-                        <span className="max-w-[140px] truncate">{tag.name}</span>
-                        {selectedFilesList.length > 1 && count < selectedFilesList.length && (
-                          <span className="text-[10px] text-zinc-400 font-mono">
-                            ({count}/{selectedFilesList.length})
+                  {appliedTagEntries.length === 0 ? (
+                    <span className="text-[11px] text-zinc-500">적용된 태그 없음</span>
+                  ) : (
+                    <>
+                      {appliedTagEntries.map(({ tag, count }) => {
+                        const color = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
+                        return (
+                          <span
+                            key={tag.id}
+                            style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: color }}
+                            />
+                            <span className="max-w-[140px] truncate">{tag.name}</span>
+                            {selectedFilesList.length > 1 && count < selectedFilesList.length && (
+                              <span className="text-[10px] text-zinc-400 font-mono">
+                                ({count}/{selectedFilesList.length})
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => applyTagToFiles(selectedFilesList, tag.id, 'remove')}
+                              title={`선택된 파일에서 '${tag.name}' 태그 제거`}
+                              className="text-zinc-400 hover:text-white ml-0.5 transition"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
                           </span>
-                        )}
+                        )
+                      })}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyTagIds(
+                            appliedTagEntries.map((e) => e.tag.id),
+                            'file'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-600/60 text-[11px] text-zinc-200 transition ml-1"
+                        title="현재 파일에 적용된 태그들을 복사합니다"
+                      >
+                        <Copy className="w-3 h-3 text-blue-400" />
+                        <span>태그 복사</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => clearTagsFromFiles(selectedFilesList)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 border border-red-500/40 text-[11px] text-red-200 transition"
+                        title="선택된 파일의 모든 태그 삭제"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>태그 전체 삭제</span>
+                      </button>
+                    </>
+                  )}
+                  {copiedTagClipboard?.scope === 'file' &&
+                    copiedTagClipboard.tagIds.length > 0 && (
+                      <div className="inline-flex items-center gap-0.5 ml-1">
                         <button
                           type="button"
-                          onClick={() => applyTagToFiles(selectedFilesList, tag.id, 'remove')}
-                          title={`선택된 파일에서 '${tag.name}' 태그 제거`}
-                          className="text-zinc-400 hover:text-white ml-0.5 transition"
+                          onClick={() => pasteTagsToFiles(selectedFilesList)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-500/50 text-[11px] text-emerald-200 transition"
+                          title="복사한 태그들을 선택된 파일에 그대로 붙여넣기"
+                        >
+                          <ClipboardPaste className="w-3 h-3" />
+                          <span>태그 붙여넣기 ({copiedTagClipboard.tagIds.length})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={clearCopiedTagClipboard}
+                          className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition"
+                          title="복사한 태그 비우기"
                         >
                           <X className="w-3 h-3" />
                         </button>
-                      </span>
-                    )
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => clearTagsFromFiles(selectedFilesList)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 border border-red-500/40 text-[11px] text-red-200 transition ml-1"
-                    title="선택된 파일의 모든 태그 삭제"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>태그 전체 삭제</span>
-                  </button>
+                      </div>
+                    )}
                 </>
               )}
             </div>
