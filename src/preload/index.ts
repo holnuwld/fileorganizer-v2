@@ -119,6 +119,10 @@ export type CustomElectronAPI = {
     action: 'add' | 'remove' | 'toggle'
   ) => Promise<{ actionPerformed: 'add' | 'remove'; updatedPaths: string[] }>
   clearTagsFromFiles: (files: FileEntry[]) => Promise<string[]>
+  cycleTagTypeOnFiles: (
+    files: FileEntry[],
+    typeId: string
+  ) => Promise<{ appliedTag: Tag | null; updatedPaths: string[] }>
   saveTagSlots: (slots: Record<number, string | null>) => Promise<Record<number, string | null>>
   saveTagSlotPreset: (name: string, slots: Record<number, string | null>) => Promise<TagSlotPreset>
   deleteTagSlotPreset: (id: string) => Promise<boolean>
@@ -139,6 +143,11 @@ export type CustomElectronAPI = {
     tagId: string,
     action: 'add' | 'remove' | 'toggle'
   ) => Promise<{ actionPerformed: 'add' | 'remove'; bookmark: VideoBookmark | null }>
+  cycleTagTypeOnBookmark: (
+    filePath: string,
+    bookmarkId: string,
+    typeId: string
+  ) => Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null }>
   setCustomThumbnail: (filePath: string, dataUrl: string) => Promise<CustomThumbnailEntry | null>
   moveToTempTrash: (items: FileEntry[]) => Promise<TempTrashItem[]>
   restoreFromTempTrash: (filePaths: string[]) => Promise<TempTrashItem[]>
@@ -148,7 +157,9 @@ export type CustomElectronAPI = {
   // v2.2 Hybrid video pipeline & event subscriptions
   probeVideo: (filePath: string) => Promise<VideoProbeInfo>
   onFolderLoadProgress: (cb: (progress: FolderLoadProgress) => void) => () => void
-  onDbRelinked: (cb: (payload: { relinkedCount: number; updatedPaths: string[] }) => void) => () => void
+  onDbRelinked: (
+    cb: (payload: { relinkedCount: number; updatedPaths: string[]; silent?: boolean }) => void
+  ) => () => void
 
   // Media helper
   getMediaUrl: (filePath: string) => string
@@ -273,6 +284,11 @@ export const customApi: CustomElectronAPI = {
     ipcRenderer.invoke('tag:applyToFiles', files, tagId, action),
   clearTagsFromFiles: (files: FileEntry[]): Promise<string[]> =>
     ipcRenderer.invoke('tag:clearFromFiles', files),
+  cycleTagTypeOnFiles: (
+    files: FileEntry[],
+    typeId: string
+  ): Promise<{ appliedTag: Tag | null; updatedPaths: string[] }> =>
+    ipcRenderer.invoke('tag:cycleTypeOnFiles', files, typeId),
   saveTagSlots: (slots: Record<number, string | null>): Promise<Record<number, string | null>> =>
     ipcRenderer.invoke('tag:saveSlots', slots),
   saveTagSlotPreset: (name: string, slots: Record<number, string | null>): Promise<TagSlotPreset> =>
@@ -300,6 +316,12 @@ export const customApi: CustomElectronAPI = {
     action: 'add' | 'remove' | 'toggle'
   ): Promise<{ actionPerformed: 'add' | 'remove'; bookmark: VideoBookmark | null }> =>
     ipcRenderer.invoke('bookmark:applyTag', filePath, bookmarkId, tagId, action),
+  cycleTagTypeOnBookmark: (
+    filePath: string,
+    bookmarkId: string,
+    typeId: string
+  ): Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null }> =>
+    ipcRenderer.invoke('bookmark:cycleType', filePath, bookmarkId, typeId),
   setCustomThumbnail: (
     filePath: string,
     dataUrl: string
@@ -325,11 +347,11 @@ export const customApi: CustomElectronAPI = {
     }
   },
   onDbRelinked: (
-    cb: (payload: { relinkedCount: number; updatedPaths: string[] }) => void
+    cb: (payload: { relinkedCount: number; updatedPaths: string[]; silent?: boolean }) => void
   ): (() => void) => {
     const listener = (
       _event: Electron.IpcRendererEvent,
-      payload: { relinkedCount: number; updatedPaths: string[] }
+      payload: { relinkedCount: number; updatedPaths: string[]; silent?: boolean }
     ) => {
       cb(payload)
     }

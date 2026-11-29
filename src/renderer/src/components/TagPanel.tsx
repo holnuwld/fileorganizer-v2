@@ -528,7 +528,7 @@ export const TagPanel: React.FC = () => {
                     onDragStart={(e) => {
                       e.stopPropagation()
                       e.dataTransfer.setData('application/x-fmo-tag-type', tagType.id)
-                      e.dataTransfer.effectAllowed = 'move'
+                      e.dataTransfer.effectAllowed = 'copyMove'
                       setDraggingTypeId(tagType.id)
                     }}
                     onDragEnd={() => {
@@ -537,7 +537,10 @@ export const TagPanel: React.FC = () => {
                     }}
                     className="group flex items-center justify-between px-2 py-1.5 bg-zinc-900/60 hover:bg-zinc-900 transition"
                   >
-                    <span title="드래그하여 태그 타입 순서 변경" className="shrink-0 mr-1 flex items-center">
+                    <span
+                      title="드래그하여 태그 타입 순서 변경 또는 태그 슬롯으로 지정"
+                      className="shrink-0 mr-1 flex items-center"
+                    >
                       <GripVertical className="w-3 h-3 text-zinc-600 hover:text-zinc-300 cursor-grab" />
                     </span>
                     <button

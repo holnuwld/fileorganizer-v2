@@ -136,7 +136,10 @@ export const App: React.FC = () => {
     })
     const unsubRelink = api?.onDbRelinked?.(async (payload) => {
       await useTagStore.getState().loadTagDb()
-      if (payload.relinkedCount > 0) {
+      if (useExplorerStore.getState().viewSource === 'tags') {
+        useTagStore.getState().syncExplorerWithTagView()
+      }
+      if (!payload.silent && payload.relinkedCount > 0) {
         useTagStore
           .getState()
           .showToast(`이동/이름변경된 파일 ${payload.relinkedCount}개의 태그가 자동 복구되었습니다.`)

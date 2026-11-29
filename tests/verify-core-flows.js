@@ -105,7 +105,12 @@ require.cache[require.resolve('electron')] = {
 
 // Import services after electron mock is in place
 const { storeService, ConfigStore, DEFAULT_SETTINGS } = require('../src/main/store.ts')
-const { tagDbService, TagDbService, normalizePathKey } = require('../src/main/tag-db.ts')
+const {
+  tagDbService,
+  TagDbService,
+  normalizePathKey,
+  TAG_TYPE_SLOT_PREFIX
+} = require('../src/main/tag-db.ts')
 const { fsService, FsService, generateNonConflictingPath } = require('../src/main/fs-service.ts')
 const {
   filePathToMediaUrl,
@@ -1523,6 +1528,192 @@ app.whenReady().then(async () => {
       assert.ok(item.w > 0 && item.h > 0, `Invalid video dimensions for ${item.label}`)
       assert.strictEqual(item.webglOk, true, `WebGL2 upload failed for ${item.label}`)
     }
+  })
+
+  await test('5.18 TagType slot cycling (1-of-N mutual exclusion) on files & bookmarks + deleteTagType slot cleanup', async () => {
+    const cycleFile = path.join(TEST_SOURCE_DIR, 'cycle-test.mp4')
+    createDummyFile(cycleFile, 'cycle-video-content-bytes')
+
+    const ttPlace = await ipcRendererMock.invoke('tagType:create', 'CyclePlace', '#3b82f6')
+    const ttMood = await ipcRendererMock.invoke('tagType:create', 'CycleMood', '#a855f7')
+    const tagSeoul = await ipcRendererMock.invoke('tag:create', '서울', ttPlace.id)
+    const tagBusan = await ipcRendererMock.invoke('tag:create', '부산', ttPlace.id)
+    const tagJeju = await ipcRendererMock.invoke('tag:create', '제주', ttPlace.id)
+    const tagCalm = await ipcRendererMock.invoke('tag:create', '잔잔', ttMood.id)
+
+    const entry = {
+      name: 'cycle-test.mp4',
+      path: cycleFile,
+      isDirectory: false,
+      size: 0, // Verify stat enrichment works even when size starts 0
+      mtime: 0,
+      extension: 'mp4',
+      type: 'video'
+    }
+
+    // Apply mood tag separately; it must stay untouched when cycling CyclePlace
+    await ipcRendererMock.invoke('tag:applyToFiles', [entry], tagCalm.id, 'add')
+    const slotKey = `${TAG_TYPE_SLOT_PREFIX}${ttPlace.id}`
+    await ipcRendererMock.invoke('tag:saveSlots', { 1: slotKey })
+    await ipcRendererMock.invoke('tag:savePreset', 'CyclePreset', { 1: slotKey })
+
+    // Cycle 1 -> 서울, Cycle 2 -> 부산, Cycle 3 -> 제주, Cycle 4 -> wraps back to 서울
+    const r1 = await ipcRendererMock.invoke('tag:cycleTypeOnFiles', [entry], ttPlace.id)
+    assert.strictEqual(r1.appliedTag.id, tagSeoul.id)
+    assert.deepStrictEqual(
+      tagDbService.getState().fileTags[normalizePathKey(cycleFile)].sort(),
+      [tagCalm.id, tagSeoul.id].sort()
+    )
+
+    const r2 = await ipcRendererMock.invoke('tag:cycleTypeOnFiles', [entry], ttPlace.id)
+    assert.strictEqual(r2.appliedTag.id, tagBusan.id)
+    assert.deepStrictEqual(
+      tagDbService.getState().fileTags[normalizePathKey(cycleFile)].sort(),
+      [tagCalm.id, tagBusan.id].sort()
+    )
+
+    const r3 = await ipcRendererMock.invoke('tag:cycleTypeOnFiles', [entry], ttPlace.id)
+    assert.strictEqual(r3.appliedTag.id, tagJeju.id)
+
+    const r4 = await ipcRendererMock.invoke('tag:cycleTypeOnFiles', [entry], ttPlace.id)
+    assert.strictEqual(r4.appliedTag.id, tagSeoul.id)
+    assert.ok(tagDbService.getState().knownFiles[normalizePathKey(cycleFile)].size > 0)
+
+    // Bookmark cycling
+    const bm = await ipcRendererMock.invoke('bookmark:add', cycleFile, { startTime: 3.5 })
+    await ipcRendererMock.invoke('bookmark:applyTag', cycleFile, bm.id, tagCalm.id, 'add')
+    const b1 = await ipcRendererMock.invoke('bookmark:cycleType', cycleFile, bm.id, ttPlace.id)
+    assert.strictEqual(b1.appliedTag.id, tagSeoul.id)
+    const b2 = await ipcRendererMock.invoke('bookmark:cycleType', cycleFile, bm.id, ttPlace.id)
+    assert.strictEqual(b2.appliedTag.id, tagBusan.id)
+    assert.deepStrictEqual(b2.bookmark.tagIds.sort(), [tagCalm.id, tagBusan.id].sort())
+
+    // Deleting TagType clears `type:${id}` from both tagSlots and tagSlotPresets
+    await ipcRendererMock.invoke('tagType:delete', ttPlace.id)
+    const postDelete = tagDbService.getState()
+    assert.strictEqual(postDelete.tagSlots[1], null)
+    const presetAfter = postDelete.tagSlotPresets.find((p) => p.name === 'CyclePreset')
+    assert.strictEqual(presetAfter.slots[1], null)
+  })
+
+  await test('5.19 Legacy pre-v2.2 file relinking (no prior fingerprints) via reindexWorkspace & folder open', async () => {
+    const legacyRoot = path.join(TEST_ROOT, 'legacy-relink')
+    const dirSrc = path.join(legacyRoot, 'src')
+    const dirDst = path.join(legacyRoot, 'dst')
+    fs.mkdirSync(dirSrc, { recursive: true })
+    fs.mkdirSync(dirDst, { recursive: true })
+
+    const oldA = path.join(dirSrc, 'legacy-same-name.mp4')
+    const newA = path.join(dirDst, 'legacy-same-name.mp4')
+    const oldB = path.join(dirSrc, 'legacy-orig-name.mp4')
+    const newB = path.join(dirDst, 'legacy-renamed-target.mp4')
+    const oldC = path.join(dirSrc, 'legacy-crossdrive.mp4')
+    const newC = path.join(dirDst, 'legacy-crossdrive.mp4')
+
+    const bufA = Buffer.from('legacy-payload-alpha-11111111111')
+    const bufB = Buffer.from('legacy-payload-beta-2222222222222222')
+    const bufC = Buffer.from('legacy-payload-gamma-33333333333333333333')
+    fs.writeFileSync(oldA, bufA)
+    fs.writeFileSync(oldB, bufB)
+    fs.writeFileSync(oldC, bufC)
+
+    const tt = tagDbService.createTagType('LegacyType', '#ec4899')
+    const legTag = tagDbService.createTag('LegacyTag', tt.id)
+
+    const ws = await ipcRendererMock.invoke('workspace:create', 'LegacyWS', [legacyRoot])
+    tagDbService.applyTagToFiles(
+      [oldA, oldB, oldC].map((p) => {
+        const st = fs.statSync(p)
+        return {
+          name: path.basename(p),
+          path: p,
+          isDirectory: false,
+          size: st.size,
+          mtime: st.mtimeMs,
+          extension: 'mp4',
+          type: 'video'
+        }
+      }),
+      legTag.id,
+      'add'
+    )
+
+    // Strip fileFingerprints & fingerprintMetadata to simulate an upgraded v2.0/v2.1 DB!
+    const rawState = tagDbService.getState()
+    const strippedFps = { ...(rawState.fileFingerprints || {}) }
+    delete strippedFps[normalizePathKey(oldA)]
+    delete strippedFps[normalizePathKey(oldB)]
+    delete strippedFps[normalizePathKey(oldC)]
+    tagDbService.saveDb({
+      ...rawState,
+      fileFingerprints: strippedFps,
+      fingerprintMetadata: {}
+    })
+
+    // External move/rename + cross-drive mtime shift for C
+    fs.renameSync(oldA, newA)
+    fs.renameSync(oldB, newB)
+    fs.renameSync(oldC, newC)
+    const futureSec = Date.now() / 1000 + 3600
+    fs.utimesSync(newC, futureSec, futureSec)
+
+    const idxRes = await ipcRendererMock.invoke('workspace:reindex', ws.id)
+    assert.strictEqual(idxRes.relinkedCount, 3, 'All 3 legacy unfingerprinted files must relink')
+
+    const post = tagDbService.getState()
+    assert.deepStrictEqual(post.fileTags[normalizePathKey(newA)], [legTag.id])
+    assert.deepStrictEqual(post.fileTags[normalizePathKey(newB)], [legTag.id])
+    assert.deepStrictEqual(post.fileTags[normalizePathKey(newC)], [legTag.id])
+    assert.strictEqual(post.fileTags[normalizePathKey(oldA)], undefined)
+    assert.strictEqual(post.fileTags[normalizePathKey(oldB)], undefined)
+    assert.strictEqual(post.fileTags[normalizePathKey(oldC)], undefined)
+    // Fingerprints must now be backfilled on all relinked files
+    assert.ok(post.fileFingerprints[normalizePathKey(newB)])
+  })
+
+  await test('5.20 In-app fs:moveFile/fs:renameFile (including folder move) updates tags & emits db:relinked', async () => {
+    const moveRoot = path.join(TEST_ROOT, 'folder-move-sync')
+    const subOld = path.join(moveRoot, 'old-folder')
+    const subNewName = 'renamed-folder'
+    const subNew = path.join(moveRoot, subNewName)
+    fs.mkdirSync(subOld, { recursive: true })
+
+    const childFile = path.join(subOld, 'inside-clip.mp4')
+    const childMovedPath = path.join(subNew, 'inside-clip.mp4')
+    createDummyFile(childFile, 'child-folder-move-bytes')
+
+    const tt = tagDbService.createTagType('FolderSyncType', '#06b6d4')
+    const syncTag = tagDbService.createTag('ChildKeepTag', tt.id)
+    tagDbService.applyTagToFiles(
+      [
+        {
+          name: 'inside-clip.mp4',
+          path: childFile,
+          isDirectory: false,
+          size: 23,
+          mtime: Date.now(),
+          extension: 'mp4',
+          type: 'video'
+        }
+      ],
+      syncTag.id,
+      'add'
+    )
+    tagDbService.addBookmark(childFile, { startTime: 8.0 })
+
+    emittedIpcEvents.length = 0
+    const renRes = await ipcRendererMock.invoke('fs:renameFile', subOld, subNewName)
+    assert.strictEqual(renRes.success, true)
+    assert.ok(fs.existsSync(childMovedPath))
+
+    const relinkEv = emittedIpcEvents.find((ev) => ev.ch === 'db:relinked')
+    assert.ok(relinkEv && relinkEv.payload.silent === true, 'In-app rename must emit silent db:relinked')
+
+    const post = tagDbService.getState()
+    assert.strictEqual(post.fileTags[normalizePathKey(childFile)], undefined)
+    assert.deepStrictEqual(post.fileTags[normalizePathKey(childMovedPath)], [syncTag.id])
+    assert.strictEqual(post.bookmarks[normalizePathKey(childMovedPath)][0].startTime, 8.0)
+    assert.ok(post.fileFingerprints[normalizePathKey(childMovedPath)])
   })
 
   // Cleanup test artifacts

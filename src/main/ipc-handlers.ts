@@ -134,16 +134,27 @@ export function registerIpcHandlers(): void {
     }
   )
 
+  const notifyPathChanged = (
+    sender: Electron.WebContents,
+    oldPath: string,
+    newPath: string
+  ): void => {
+    const changed = tagDbService.handleFilePathChanged(oldPath, newPath)
+    if (changed && canSendTo(sender)) {
+      sender.send('db:relinked', { relinkedCount: 0, updatedPaths: [newPath], silent: true })
+    }
+  }
+
   ipcMain.handle(
     'fs:renameFile',
     async (
-      _event,
+      event,
       oldPath: string,
       newName: string
     ): Promise<{ success: boolean; newPath?: string; error?: string }> => {
       const res = await fsService.renameFile(oldPath, newName)
       if (res.success && res.newPath) {
-        tagDbService.handleFilePathChanged(oldPath, res.newPath)
+        notifyPathChanged(event.sender, oldPath, res.newPath)
       }
       return res
     }
@@ -152,7 +163,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     'fs:moveFile',
     async (
-      _event,
+      event,
       sourcePath: string,
       targetDirPath: string,
       resolution: ConflictResolution = 'ask',
@@ -160,7 +171,7 @@ export function registerIpcHandlers(): void {
     ): Promise<FileOperationResult> => {
       const res = await fsService.moveFile(sourcePath, targetDirPath, resolution, slotNumber)
       if (res.success && !res.skipped && res.destinationPath) {
-        tagDbService.handleFilePathChanged(sourcePath, res.destinationPath)
+        notifyPathChanged(event.sender, sourcePath, res.destinationPath)
       }
       return res
     }
@@ -182,19 +193,23 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     'fs:undoOperation',
     async (
-      _event,
+      event,
       action: UndoAction
     ): Promise<FileOperationResult & { undoneAction?: UndoAction }> => {
-      return await fsService.undoOperation(action)
+      const res = await fsService.undoOperation(action)
+      if (res.success && action.type === 'move' && res.sourcePath && res.destinationPath) {
+        notifyPathChanged(event.sender, res.sourcePath, res.destinationPath)
+      }
+      return res
     }
   )
 
   ipcMain.handle(
     'fs:undoAction',
-    async (): Promise<FileOperationResult & { undoneAction?: UndoAction }> => {
+    async (event): Promise<FileOperationResult & { undoneAction?: UndoAction }> => {
       const res = await fsService.undoLatestAction()
       if (res.success && res.undoneAction?.type === 'move' && res.sourcePath && res.destinationPath) {
-        tagDbService.handleFilePathChanged(res.sourcePath, res.destinationPath)
+        notifyPathChanged(event.sender, res.sourcePath, res.destinationPath)
       }
       return res
     }
@@ -206,10 +221,10 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'fs:redoAction',
-    async (): Promise<FileOperationResult & { redoneAction?: UndoAction }> => {
+    async (event): Promise<FileOperationResult & { redoneAction?: UndoAction }> => {
       const res = await fsService.redoLatestAction()
       if (res.success && res.redoneAction?.type === 'move' && res.sourcePath && res.destinationPath) {
-        tagDbService.handleFilePathChanged(res.sourcePath, res.destinationPath)
+        notifyPathChanged(event.sender, res.sourcePath, res.destinationPath)
       }
       return res
     }
@@ -437,6 +452,17 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle(
+    'tag:cycleTypeOnFiles',
+    async (
+      _event,
+      files: FileEntry[],
+      typeId: string
+    ): Promise<{ appliedTag: Tag | null; updatedPaths: string[] }> => {
+      return tagDbService.cycleTagTypeOnFiles(files, typeId)
+    }
+  )
+
+  ipcMain.handle(
     'tag:saveSlots',
     async (
       _event,
@@ -505,6 +531,18 @@ export function registerIpcHandlers(): void {
       action: 'add' | 'remove' | 'toggle'
     ): Promise<{ actionPerformed: 'add' | 'remove'; bookmark: VideoBookmark | null }> => {
       return tagDbService.applyTagToBookmark(filePath, bookmarkId, tagId, action)
+    }
+  )
+
+  ipcMain.handle(
+    'bookmark:cycleType',
+    async (
+      _event,
+      filePath: string,
+      bookmarkId: string,
+      typeId: string
+    ): Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null }> => {
+      return tagDbService.cycleTagTypeOnBookmark(filePath, bookmarkId, typeId)
     }
   )
 

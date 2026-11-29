@@ -1,6 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react'
-import { X, Tag as TagIcon, Bookmark, Trash2, Check, Plus, Minus, Star } from 'lucide-react'
-import { useTagStore, normalizePathKey } from '../store/useTagStore'
+import { X, Tag as TagIcon, Bookmark, Trash2, Check, Plus, Minus, Star, Repeat } from 'lucide-react'
+import {
+  useTagStore,
+  normalizePathKey,
+  toTagTypeSlotValue,
+  parseTagTypeSlotId
+} from '../store/useTagStore'
 import { useExplorerStore } from '../store/useExplorerStore'
 import { FileEntry } from '../types'
 
@@ -29,6 +34,7 @@ export const TagSlots: React.FC = () => {
     setTagSlot,
     removeTagSlot,
     applyTagToFiles,
+    cycleTagTypeOnFiles,
     applyTagSlotToSelectedFiles,
     saveTagSlotPreset,
     applyTagSlotPreset,
@@ -107,8 +113,15 @@ export const TagSlots: React.FC = () => {
       }
     }
 
-    const assignedTagId = tagSlots[slotId]
-    if (!assignedTagId) return
+    const typeData = e.dataTransfer.getData('application/x-fmo-tag-type')
+    if (typeData) {
+      await setTagSlot(slotId, toTagTypeSlotValue(typeData.trim()))
+      return
+    }
+
+    const assignedValue = tagSlots[slotId]
+    if (!assignedValue) return
+    const assignedTypeId = parseTagTypeSlotId(assignedValue)
 
     const jsonData = e.dataTransfer.getData('application/json')
     if (jsonData) {
@@ -130,7 +143,11 @@ export const TagSlots: React.FC = () => {
               ]
             : []
         if (items.length > 0) {
-          await applyTagToFiles(items, assignedTagId, 'add')
+          if (assignedTypeId) {
+            await cycleTagTypeOnFiles(items, assignedTypeId)
+          } else {
+            await applyTagToFiles(items, assignedValue, 'add')
+          }
         }
       } catch {
         // ignore
@@ -151,21 +168,37 @@ export const TagSlots: React.FC = () => {
   }
 
   const renderSlotCard = (slotId: number, isRow2: boolean) => {
-    const tagId = tagSlots[slotId]
+    const slotValue = tagSlots[slotId]
+    const cycleTypeId = parseTagTypeSlotId(slotValue)
+    const slotType = cycleTypeId ? typeMap.get(cycleTypeId) : undefined
+    const typeCycleTags = cycleTypeId
+      ? tags
+          .filter((t) => t.typeId === cycleTypeId)
+          .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
+      : []
+    const activeCycleTag =
+      slotType && typeCycleTags.length > 0
+        ? typeCycleTags.find((t) => selectedTargetTagIds.has(t.id))
+        : undefined
+
+    const tagId = !cycleTypeId ? slotValue : null
     const tag = tagId ? tagMap.get(tagId) : undefined
-    const tagType = tag ? typeMap.get(tag.typeId) : undefined
-    const color = tag?.color || tagType?.color || '#3b82f6'
+    const tagType = slotType || (tag ? typeMap.get(tag.typeId) : undefined)
+    const isAssigned = Boolean(tag || slotType)
+    const color = activeCycleTag?.color || tag?.color || tagType?.color || '#3b82f6'
 
     const isHighlighted = highlightedTagSlot?.slotId === slotId
     const highlightAction = highlightedTagSlot?.action
     const isDragOver = dragOverSlot === slotId
-    const hasTagOnSelected = Boolean(tag && selectedTargetTagIds.has(tag.id))
+    const hasTagOnSelected = Boolean(
+      (tag && selectedTargetTagIds.has(tag.id)) || activeCycleTag
+    )
 
     const displayNum = isRow2 ? slotId - 9 : slotId
     const badgeLabel = isRow2 ? `⇧${displayNum}` : `${displayNum}`
     const hotkeyGuide = isRow2
-      ? `Shift+${displayNum} (태그 토글) / Ctrl+Shift+${displayNum} (태그 추가 후 다음)`
-      : `${displayNum} (태그 토글) / Ctrl+${displayNum} (태그 추가 후 다음)`
+      ? `Shift+${displayNum} (${slotType ? '타입 내 태그 순환' : '태그 토글'}) / Ctrl+Shift+${displayNum} (적용 후 다음)`
+      : `${displayNum} (${slotType ? '타입 내 태그 순환' : '태그 토글'}) / Ctrl+${displayNum} (적용 후 다음)`
 
     return (
       <div
@@ -180,7 +213,7 @@ export const TagSlots: React.FC = () => {
         }}
         onDrop={(e) => handleDropOnSlot(e, slotId)}
         onClick={() => {
-          if (tag) {
+          if (isAssigned) {
             applyTagSlotToSelectedFiles(slotId, false)
           } else {
             setPickerSlotId(pickerSlotId === slotId ? null : slotId)
@@ -192,51 +225,74 @@ export const TagSlots: React.FC = () => {
           setPickerSlotId(pickerSlotId === slotId ? null : slotId)
         }}
         title={
-          tag
-            ? `태그 슬롯 ${slotId}: [${tagType?.name || '태그'}] ${tag.name}\n단축키: ${hotkeyGuide}\n좌클릭: 선택 대상에 태그 토글 / 우클릭: 태그 변경`
-            : `태그 슬롯 ${slotId} (비어 있음)\n단축키: ${hotkeyGuide}\n클릭하여 태그 지정 또는 좌측 태그 드래그`
+          slotType
+            ? `태그 슬롯 ${slotId}: [타입 순환] ${slotType.name} (${typeCycleTags.length}개 태그)${
+                activeCycleTag ? `\n현재 선택됨: ${activeCycleTag.name}` : ''
+              }\n단축키: ${hotkeyGuide}\n좌클릭: 다음 태그로 전환 / 우클릭: 변경`
+            : tag
+              ? `태그 슬롯 ${slotId}: [${tagType?.name || '태그'}] ${tag.name}\n단축키: ${hotkeyGuide}\n좌클릭: 선택 대상에 태그 토글 / 우클릭: 태그 변경`
+              : `태그 슬롯 ${slotId} (비어 있음)\n단축키: ${hotkeyGuide}\n클릭하여 태그/타입 지정 또는 좌측 태그·타입 드래그`
         }
-        className={`relative group flex items-center justify-between px-2.5 py-1.5 rounded-lg border transition-all duration-150 cursor-pointer h-[44px] select-none ${
+        className={`relative group flex items-center px-1.5 py-1 rounded-lg border transition-all duration-150 cursor-pointer h-[38px] select-none ${
           isHighlighted
             ? highlightAction === 'add'
               ? 'animate-slot-tag border-emerald-500 bg-emerald-950/50 text-emerald-200'
               : 'animate-slot-move border-amber-500 bg-amber-950/40 text-amber-200'
             : isDragOver
               ? 'border-blue-400 bg-blue-900/30 ring-2 ring-blue-500/50'
-              : tag
+              : isAssigned
                 ? hasTagOnSelected
                   ? 'border-emerald-500/70 bg-emerald-950/30 hover:bg-emerald-900/40 text-white'
                   : 'border-zinc-800 bg-zinc-900/90 hover:bg-zinc-800/90 hover:border-zinc-700 text-zinc-200'
                 : 'border-dashed border-zinc-800/90 hover:border-zinc-700 bg-zinc-950/80 hover:bg-zinc-900/40 text-zinc-600'
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1 mr-1">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <span
-            style={tag ? { borderColor: `${color}66`, color } : undefined}
-            className={`px-1.5 py-0.5 rounded text-[11px] font-bold flex items-center justify-center font-mono shrink-0 border ${
-              tag ? 'bg-zinc-950/90' : 'bg-zinc-900 text-zinc-600 border-zinc-800'
+            style={isAssigned ? { borderColor: `${color}66`, color } : undefined}
+            className={`px-1 py-0 rounded text-[10px] font-bold flex items-center justify-center font-mono shrink-0 border ${
+              isAssigned ? 'bg-zinc-950/90' : 'bg-zinc-900 text-zinc-600 border-zinc-800'
             }`}
           >
             {badgeLabel}
           </span>
 
           <div className="min-w-0 flex-1">
-            {tag ? (
-              <div className="flex items-center gap-1.5 min-w-0">
+            {slotType ? (
+              <div className="flex flex-col leading-tight min-w-0">
+                <div className="flex items-center gap-1 min-w-0">
+                  <Repeat className="w-2.5 h-2.5 shrink-0" style={{ color }} />
+                  <span className="truncate text-[10px] font-medium text-zinc-400">
+                    {slotType.name}
+                  </span>
+                  {hasTagOnSelected && <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />}
+                </div>
+                <span className="truncate text-[11px] font-semibold text-zinc-100">
+                  {activeCycleTag
+                    ? activeCycleTag.name
+                    : typeCycleTags.length > 0
+                      ? `${typeCycleTags[0].name}…`
+                      : '태그 없음'}
+                </span>
+              </div>
+            ) : tag ? (
+              <div className="flex items-center gap-1 min-w-0">
                 <span
-                  className="w-2 h-2 rounded-full shrink-0"
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: color }}
                 />
-                <span className="truncate text-[13px] font-semibold text-zinc-100">{tag.name}</span>
-                {hasTagOnSelected && <Check className="w-3 h-3 text-emerald-400 shrink-0" />}
+                <span className="truncate text-[11px] font-medium leading-tight text-zinc-100">
+                  {tag.name}
+                </span>
+                {hasTagOnSelected && <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />}
               </div>
             ) : (
-              <span className="text-[12px] text-zinc-500 truncate block">+ 태그 지정</span>
+              <span className="text-[11px] text-zinc-500 truncate block">+ 지정</span>
             )}
           </div>
         </div>
 
-        {tag && (
+        {isAssigned && (
           <button
             type="button"
             onClick={(e) => {
@@ -244,9 +300,9 @@ export const TagSlots: React.FC = () => {
               removeTagSlot(slotId)
             }}
             title="슬롯 비우기"
-            className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-400 hover:bg-zinc-800 p-1 rounded transition shrink-0"
+            className="opacity-0 group-hover:opacity-100 absolute top-0.5 right-0.5 bg-zinc-950/90 text-zinc-400 hover:text-red-400 p-0.5 rounded transition shrink-0 z-10"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-2.5 h-2.5" />
           </button>
         )}
 
@@ -257,7 +313,9 @@ export const TagSlots: React.FC = () => {
               highlightAction === 'add' ? 'bg-emerald-500 text-black' : 'bg-amber-500 text-black'
             }`}
           >
-            {highlightAction === 'add' ? (
+            {highlightedTagSlot?.tagName.includes('↻') ? (
+              <span>{highlightedTagSlot.tagName}</span>
+            ) : highlightAction === 'add' ? (
               <>
                 <Plus className="w-2.5 h-2.5" /> +태그됨
               </>
@@ -278,7 +336,7 @@ export const TagSlots: React.FC = () => {
             className="absolute left-0 top-full mt-1.5 w-64 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl p-2.5 z-50 text-xs space-y-2"
           >
             <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
-              <span className="font-semibold text-zinc-200">슬롯 {slotId} 태그 선택</span>
+              <span className="font-semibold text-zinc-200">슬롯 {slotId} 태그/타입 선택</span>
               <button
                 type="button"
                 onClick={() => setPickerSlotId(null)}
@@ -288,38 +346,61 @@ export const TagSlots: React.FC = () => {
               </button>
             </div>
 
-            <div className="max-h-44 overflow-y-auto space-y-2 pr-0.5">
+            <div className="max-h-48 overflow-y-auto space-y-2 pr-0.5">
               {sortedTypes.map((type) => {
-                const list = tags.filter((t) => t.typeId === type.id)
-                if (list.length === 0) return null
+                const list = tags
+                  .filter((t) => t.typeId === type.id)
+                  .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
+                const typeSlotVal = toTagTypeSlotValue(type.id)
+                const isTypeAssigned = slotValue === typeSlotVal
                 return (
                   <div key={type.id} className="space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10px] font-semibold text-zinc-400 uppercase px-1">
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: type.color }}
-                      />
-                      <span>{type.name}</span>
+                    <div className="flex items-center justify-between gap-1 px-1">
+                      <div className="flex items-center gap-1.5 text-[10px] font-semibold text-zinc-400 uppercase min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: type.color }}
+                        />
+                        <span className="truncate">{type.name}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await setTagSlot(slotId, typeSlotVal)
+                          setPickerSlotId(null)
+                        }}
+                        title={`'${type.name}' 타입 내 태그를 누를 때마다 순서대로 하나씩 전환합니다`}
+                        className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] transition shrink-0 ${
+                          isTypeAssigned
+                            ? 'border-emerald-500 bg-emerald-600/30 text-emerald-200'
+                            : 'border-zinc-700 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300'
+                        }`}
+                      >
+                        <Repeat className="w-2.5 h-2.5" />
+                        <span>타입 순환</span>
+                      </button>
                     </div>
-                    <div className="flex flex-wrap gap-1">
-                      {list.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={async () => {
-                            await setTagSlot(slotId, item.id)
-                            setPickerSlotId(null)
-                          }}
-                          className={`px-2 py-0.5 rounded-md border text-[11px] transition ${
-                            tagId === item.id
-                              ? 'border-blue-500 bg-blue-600/30 text-white'
-                              : 'border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300'
-                          }`}
-                        >
-                          {item.name}
-                        </button>
-                      ))}
-                    </div>
+                    {list.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {list.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={async () => {
+                              await setTagSlot(slotId, item.id)
+                              setPickerSlotId(null)
+                            }}
+                            className={`px-2 py-0.5 rounded-md border text-[11px] transition ${
+                              tagId === item.id
+                                ? 'border-blue-500 bg-blue-600/30 text-white'
+                                : 'border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 text-zinc-300'
+                            }`}
+                          >
+                            {item.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )
               })}

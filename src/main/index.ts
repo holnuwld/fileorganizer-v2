@@ -5,6 +5,7 @@ import icon from '../../resources/icon.png?asset'
 import { registerMediaScheme, registerMediaProtocol } from './protocol'
 import { registerIpcHandlers } from './ipc-handlers'
 import { storeService } from './store'
+import { tagDbService } from './tag-db'
 import { videoPipelineService } from './video-pipeline'
 import { WindowBounds } from '../preload/types'
 
@@ -133,6 +134,11 @@ app.whenReady().then(() => {
 
   // Register all IPC communication handlers
   registerIpcHandlers()
+
+  // Backfill content fingerprints for existing tagged/bookmarked files on startup
+  void tagDbService.backfillMissingFingerprints().catch((err) => {
+    console.warn('[main] Startup fingerprint backfill failed:', err)
+  })
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.

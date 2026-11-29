@@ -74,6 +74,15 @@ export function normalizePathKey(filePath: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
+export const TAG_TYPE_SLOT_PREFIX = 'type:'
+
+export function parseTagTypeSlotId(slotValue: string | null | undefined): string | null {
+  if (!slotValue || typeof slotValue !== 'string') return null
+  return slotValue.startsWith(TAG_TYPE_SLOT_PREFIX)
+    ? slotValue.slice(TAG_TYPE_SLOT_PREFIX.length) || null
+    : null
+}
+
 function createEmptySlots(): Record<number, string | null> {
   const slots: Record<number, string | null> = {}
   for (let i = 1; i <= 18; i++) {
@@ -478,16 +487,18 @@ export class TagDbService {
       const kept = ids.filter((tid) => !removedTagIds.has(tid))
       if (kept.length > 0) nextFileTags[k] = kept
     }
+    const typeSlotValue = `${TAG_TYPE_SLOT_PREFIX}${id}`
     const nextSlots: Record<number, string | null> = { ...db.tagSlots }
     for (const [slotId, tid] of Object.entries(nextSlots)) {
-      if (tid && removedTagIds.has(tid)) {
+      if (tid && (removedTagIds.has(tid) || tid === typeSlotValue)) {
         nextSlots[Number(slotId)] = null
       }
     }
     const nextPresets = db.tagSlotPresets.map((preset) => {
       const cleaned: Record<number, string | null> = {}
       for (const [slotId, tid] of Object.entries(preset.slots)) {
-        cleaned[Number(slotId)] = tid && removedTagIds.has(tid) ? null : tid
+        cleaned[Number(slotId)] =
+          tid && (removedTagIds.has(tid) || tid === typeSlotValue) ? null : tid
       }
       return { ...preset, slots: cleaned }
     })
@@ -676,8 +687,25 @@ export class TagDbService {
       effectiveAction = action
     }
 
+    const enrichFileEntry = (file: FileEntry): FileEntry => {
+      if (!file.isDirectory && (file.size <= 0 || file.mtime <= 0)) {
+        try {
+          const st = fs.statSync(file.path)
+          return {
+            ...file,
+            size: st.size,
+            mtime: st.mtimeMs
+          }
+        } catch {
+          return file
+        }
+      }
+      return file
+    }
+
     const updatedPaths: string[] = []
-    for (const file of files) {
+    for (const rawFile of files) {
+      const file = enrichFileEntry(rawFile)
       const key = normalizePathKey(file.path)
       nextKnownFiles[key] = file
       const current = nextFileTags[key] || []
@@ -709,6 +737,72 @@ export class TagDbService {
     })
 
     return { actionPerformed: effectiveAction, updatedPaths }
+  }
+
+  /**
+   * Cycle through tags inside a TagType on the target file(s), keeping exactly
+   * one tag from that TagType active while preserving tags from all other types.
+   */
+  public cycleTagTypeOnFiles(
+    files: FileEntry[],
+    typeId: string
+  ): { appliedTag: Tag | null; updatedPaths: string[] } {
+    const db = this.loadDb()
+    if (!files || files.length === 0) {
+      return { appliedTag: null, updatedPaths: [] }
+    }
+
+    const typeTags = db.tags
+      .filter((t) => t.typeId === typeId)
+      .sort((a, b) => {
+        const oa = typeof a.order === 'number' ? a.order : a.createdAt
+        const ob = typeof b.order === 'number' ? b.order : b.createdAt
+        return oa - ob
+      })
+    if (typeTags.length === 0) {
+      return { appliedTag: null, updatedPaths: [] }
+    }
+
+    const typeTagIdSet = new Set(typeTags.map((t) => t.id))
+    const primaryKey = normalizePathKey(files[0].path)
+    const primaryTags = db.fileTags[primaryKey] || []
+    const curIdx = typeTags.findIndex((t) => primaryTags.includes(t.id))
+    const nextIdx = curIdx >= 0 ? (curIdx + 1) % typeTags.length : 0
+    const appliedTag = typeTags[nextIdx]
+
+    const nextFileTags = { ...db.fileTags }
+    const nextKnownFiles = { ...db.knownFiles }
+    const nextFingerprints = { ...(db.fileFingerprints || {}) }
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
+    const updatedPaths: string[] = []
+
+    for (const rawFile of files) {
+      let file = rawFile
+      if (!file.isDirectory && (file.size <= 0 || file.mtime <= 0)) {
+        try {
+          const st = fs.statSync(file.path)
+          file = { ...file, size: st.size, mtime: st.mtimeMs }
+        } catch {
+          // keep original metadata
+        }
+      }
+      const key = normalizePathKey(file.path)
+      nextKnownFiles[key] = file
+      const filtered = (nextFileTags[key] || []).filter((id) => !typeTagIdSet.has(id))
+      nextFileTags[key] = [...filtered, appliedTag.id]
+      this.recordFingerprintIntoMaps(file.path, key, nextFingerprints, nextFingerprintMeta)
+      updatedPaths.push(file.path)
+    }
+
+    this.saveDb({
+      ...db,
+      fileTags: nextFileTags,
+      knownFiles: nextKnownFiles,
+      fileFingerprints: nextFingerprints,
+      fingerprintMetadata: nextFingerprintMeta
+    })
+
+    return { appliedTag, updatedPaths }
   }
 
   public clearTagsFromFiles(files: FileEntry[]): string[] {
@@ -967,6 +1061,57 @@ export class TagDbService {
       }
     })
     return { actionPerformed: effectiveAction, bookmark: updatedBookmark }
+  }
+
+  public cycleTagTypeOnBookmark(
+    filePath: string,
+    bookmarkId: string,
+    typeId: string
+  ): { appliedTag: Tag | null; bookmark: VideoBookmark | null } {
+    const db = this.loadDb()
+    const key = normalizePathKey(filePath)
+    const list = db.bookmarks[key]
+    if (!list) return { appliedTag: null, bookmark: null }
+
+    const target = list.find((b) => b.id === bookmarkId)
+    if (!target) return { appliedTag: null, bookmark: null }
+
+    const typeTags = db.tags
+      .filter((t) => t.typeId === typeId)
+      .sort((a, b) => {
+        const oa = typeof a.order === 'number' ? a.order : a.createdAt
+        const ob = typeof b.order === 'number' ? b.order : b.createdAt
+        return oa - ob
+      })
+    if (typeTags.length === 0) {
+      return { appliedTag: null, bookmark: target }
+    }
+
+    const typeTagIdSet = new Set(typeTags.map((t) => t.id))
+    const currentTags = target.tagIds || []
+    const curIdx = typeTags.findIndex((t) => currentTags.includes(t.id))
+    const nextIdx = curIdx >= 0 ? (curIdx + 1) % typeTags.length : 0
+    const appliedTag = typeTags[nextIdx]
+
+    const updatedBookmark: VideoBookmark = {
+      ...target,
+      tagIds: [...currentTags.filter((id) => !typeTagIdSet.has(id)), appliedTag.id]
+    }
+
+    const nextFingerprints = { ...(db.fileFingerprints || {}) }
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
+    this.recordFingerprintIntoMaps(filePath, key, nextFingerprints, nextFingerprintMeta)
+
+    this.saveDb({
+      ...db,
+      bookmarks: {
+        ...db.bookmarks,
+        [key]: list.map((b) => (b.id === bookmarkId ? updatedBookmark : b))
+      },
+      fileFingerprints: nextFingerprints,
+      fingerprintMetadata: nextFingerprintMeta
+    })
+    return { appliedTag, bookmark: updatedBookmark }
   }
 
   // --- Custom Video Thumbnails ---
@@ -1255,6 +1400,86 @@ export class TagDbService {
     }
   }
 
+  /**
+   * Startup helper: record fingerprints and stat metadata for any tracked file
+   * that is currently present on disk but missing a cached fingerprint.
+   */
+  public async backfillMissingFingerprints(): Promise<number> {
+    const db = this.loadDb()
+    const nextKnownFiles = { ...db.knownFiles }
+    const nextFingerprints = { ...(db.fileFingerprints || {}) }
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
+
+    const indexedLookup = new Map<string, FileEntry>()
+    for (const list of Object.values(db.indexedFiles)) {
+      for (const item of list) {
+        indexedLookup.set(normalizePathKey(item.path), item)
+      }
+    }
+
+    const trackedKeys = new Set<string>([
+      ...Object.keys(db.fileTags),
+      ...Object.keys(db.bookmarks),
+      ...Object.keys(db.customThumbnails)
+    ])
+
+    let updatedCount = 0
+    for (const key of trackedKeys) {
+      const existingFp = nextFingerprints[key]
+      const meta = existingFp ? nextFingerprintMeta[existingFp] : undefined
+      const candidatePath =
+        nextKnownFiles[key]?.path || meta?.lastPath || indexedLookup.get(key)?.path || key
+
+      if (!candidatePath || !fs.existsSync(candidatePath)) continue
+
+      const known = nextKnownFiles[key]
+      if (!known || known.size <= 0 || known.mtime <= 0) {
+        try {
+          const st = await fs.promises.stat(candidatePath)
+          if (st.isFile()) {
+            const name = path.basename(candidatePath)
+            nextKnownFiles[key] = {
+              name,
+              path: candidatePath,
+              isDirectory: false,
+              size: st.size,
+              mtime: st.mtimeMs,
+              extension: path.extname(name).replace(/^\./, '').toLowerCase(),
+              type: getFileType(candidatePath)
+            }
+            updatedCount++
+          }
+        } catch {
+          // ignore stat errors
+        }
+      }
+
+      if (!existingFp) {
+        const computed = await this.computeFileFingerprint(candidatePath)
+        if (computed) {
+          nextFingerprints[key] = computed.fingerprint
+          nextFingerprintMeta[computed.fingerprint] = {
+            fingerprint: computed.fingerprint,
+            size: computed.size,
+            lastPath: candidatePath,
+            updatedAt: Date.now()
+          }
+          updatedCount++
+        }
+      }
+    }
+
+    if (updatedCount > 0) {
+      this.saveDb({
+        ...db,
+        knownFiles: nextKnownFiles,
+        fileFingerprints: nextFingerprints,
+        fingerprintMetadata: nextFingerprintMeta
+      })
+    }
+    return updatedCount
+  }
+
   public async reconcileFilesByFingerprint(
     entries: FileEntry[]
   ): Promise<{ relinkedCount: number; updatedPaths: string[] }> {
@@ -1267,6 +1492,13 @@ export class TagDbService {
     const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
     let metadataBackfilled = false
 
+    const indexedLookup = new Map<string, FileEntry>()
+    for (const list of Object.values(db.indexedFiles)) {
+      for (const item of list) {
+        indexedLookup.set(normalizePathKey(item.path), item)
+      }
+    }
+
     const trackedKeys = new Set<string>([
       ...Object.keys(nextFileTags),
       ...Object.keys(nextBookmarks),
@@ -1276,18 +1508,43 @@ export class TagDbService {
     type MissingTracked = {
       oldKey: string
       oldPath: string
-      fingerprint: string
+      fingerprint: string | null
       size: number
+      mtime: number
+      nameLower: string
     }
-    const missingBySize = new Map<number, MissingTracked[]>()
+    const missingByFp = new Map<number, MissingTracked[]>()
+    const missingLegacy: MissingTracked[] = []
 
     for (const oldKey of trackedKeys) {
-      const existingFp = nextFingerprints[oldKey]
+      const existingFp = nextFingerprints[oldKey] || null
       const meta = existingFp ? nextFingerprintMeta[existingFp] : undefined
-      const candidatePath = nextKnownFiles[oldKey]?.path || meta?.lastPath || oldKey
+      const known = nextKnownFiles[oldKey]
+      const indexed = indexedLookup.get(oldKey)
+      const candidatePath = known?.path || meta?.lastPath || indexed?.path || oldKey
 
       if (fs.existsSync(candidatePath)) {
-        // Backfill fingerprints for tracked files already present on disk
+        // Backfill size/mtime & fingerprint for tracked files currently on disk
+        if (!known || known.size <= 0 || known.mtime <= 0) {
+          try {
+            const st = await fs.promises.stat(candidatePath)
+            if (st.isFile()) {
+              const name = path.basename(candidatePath)
+              nextKnownFiles[oldKey] = {
+                name,
+                path: candidatePath,
+                isDirectory: false,
+                size: st.size,
+                mtime: st.mtimeMs,
+                extension: path.extname(name).replace(/^\./, '').toLowerCase(),
+                type: getFileType(candidatePath)
+              }
+              metadataBackfilled = true
+            }
+          } catch {
+            // ignore stat error
+          }
+        }
         if (!existingFp) {
           const computed = await this.computeFileFingerprint(candidatePath)
           if (computed) {
@@ -1304,84 +1561,204 @@ export class TagDbService {
         continue
       }
 
-      if (!existingFp || !meta || meta.size <= 0) continue
-      // Double-check original metadata path does not exist (avoid treating copies as moves)
-      if (meta.lastPath && fs.existsSync(meta.lastPath)) continue
+      // Avoid treating duplicates/copies as moves when original metadata path still exists
+      if (meta?.lastPath && fs.existsSync(meta.lastPath)) continue
 
-      const list = missingBySize.get(meta.size) || []
-      list.push({
+      const size =
+        meta && meta.size > 0
+          ? meta.size
+          : known && known.size > 0
+            ? known.size
+            : indexed && indexed.size > 0
+              ? indexed.size
+              : 0
+      const mtime =
+        known && known.mtime > 0 ? known.mtime : indexed && indexed.mtime > 0 ? indexed.mtime : 0
+      const nameLower = (
+        known?.name ||
+        indexed?.name ||
+        path.basename(candidatePath)
+      ).toLowerCase()
+
+      const missingItem: MissingTracked = {
         oldKey,
         oldPath: candidatePath,
         fingerprint: existingFp,
-        size: meta.size
-      })
-      missingBySize.set(meta.size, list)
+        size,
+        mtime,
+        nameLower
+      }
+
+      if (existingFp && size > 0) {
+        const list = missingByFp.get(size) || []
+        list.push(missingItem)
+        missingByFp.set(size, list)
+      } else if (!existingFp && size > 0) {
+        missingLegacy.push(missingItem)
+      }
     }
 
     let relinkedCount = 0
     const updatedPaths: string[] = []
+    const migratedOldKeyToEntry = new Map<string, FileEntry>()
+    const consumedEntryKeys = new Set<string>()
+    const matchedOldKeys = new Set<string>()
 
-    if (missingBySize.size > 0 && entries.length > 0) {
+    const migrateMatchedEntry = async (
+      matched: MissingTracked,
+      entry: FileEntry,
+      resolvedFp: string | null
+    ): Promise<void> => {
+      const newKey = normalizePathKey(entry.path)
+      matchedOldKeys.add(matched.oldKey)
+      consumedEntryKeys.add(newKey)
+
+      if (nextFileTags[matched.oldKey]) {
+        const merged = Array.from(
+          new Set([...(nextFileTags[newKey] || []), ...nextFileTags[matched.oldKey]])
+        )
+        nextFileTags[newKey] = merged
+        delete nextFileTags[matched.oldKey]
+      }
+
+      if (nextBookmarks[matched.oldKey]) {
+        const existingBms = nextBookmarks[newKey] || []
+        const existingIds = new Set(existingBms.map((b) => b.id))
+        const mergedBms = [
+          ...existingBms,
+          ...nextBookmarks[matched.oldKey].filter((b) => !existingIds.has(b.id))
+        ].sort((a, b) => a.startTime - b.startTime)
+        nextBookmarks[newKey] = mergedBms
+        delete nextBookmarks[matched.oldKey]
+      }
+
+      if (nextCustomThumbnails[matched.oldKey]) {
+        if (!nextCustomThumbnails[newKey]) {
+          nextCustomThumbnails[newKey] = nextCustomThumbnails[matched.oldKey]
+        }
+        delete nextCustomThumbnails[matched.oldKey]
+      }
+
+      delete nextKnownFiles[matched.oldKey]
+      nextKnownFiles[newKey] = entry
+      delete nextFingerprints[matched.oldKey]
+
+      const finalFp =
+        resolvedFp || (await this.computeFileFingerprint(entry.path))?.fingerprint || null
+      if (finalFp) {
+        nextFingerprints[newKey] = finalFp
+        nextFingerprintMeta[finalFp] = {
+          fingerprint: finalFp,
+          size: entry.size,
+          lastPath: entry.path,
+          updatedAt: Date.now()
+        }
+      }
+
+      migratedOldKeyToEntry.set(matched.oldKey, entry)
+      relinkedCount++
+      updatedPaths.push(entry.path)
+    }
+
+    // Tier 1: Exact content fingerprint match (handles any move + rename)
+    if (missingByFp.size > 0 && entries.length > 0) {
       for (const entry of entries) {
         if (entry.isDirectory || entry.size <= 0) continue
-        const candidates = missingBySize.get(entry.size)
+        const candidates = missingByFp.get(entry.size)
         if (!candidates || candidates.length === 0) continue
 
         const newKey = normalizePathKey(entry.path)
+        if (consumedEntryKeys.has(newKey)) continue
         const computed = await this.computeFileFingerprint(entry.path)
         if (!computed) continue
 
         const matchIdx = candidates.findIndex(
-          (c) => c.fingerprint === computed.fingerprint && c.oldKey !== newKey
+          (c) =>
+            !matchedOldKeys.has(c.oldKey) &&
+            c.fingerprint === computed.fingerprint &&
+            c.oldKey !== newKey
         )
         if (matchIdx === -1) continue
 
         const matched = candidates[matchIdx]
         candidates.splice(matchIdx, 1)
+        await migrateMatchedEntry(matched, entry, computed.fingerprint)
+      }
+    }
 
-        // Move tags
-        if (nextFileTags[matched.oldKey]) {
-          const merged = Array.from(
-            new Set([...(nextFileTags[newKey] || []), ...nextFileTags[matched.oldKey]])
+    // Tier 2: Pre-v2.2 / unfingerprinted fallback using size + mtime + filename heuristics
+    if (missingLegacy.length > 0 && entries.length > 0) {
+      const candidateFiles = entries.filter(
+        (e) => !e.isDirectory && e.size > 0 && !consumedEntryKeys.has(normalizePathKey(e.path))
+      )
+
+      for (const matched of missingLegacy) {
+        if (matchedOldKeys.has(matched.oldKey)) continue
+        const avail = candidateFiles.filter(
+          (e) =>
+            !consumedEntryKeys.has(normalizePathKey(e.path)) &&
+            normalizePathKey(e.path) !== matched.oldKey &&
+            e.size === matched.size
+        )
+        if (avail.length === 0) continue
+
+        // Tier 2a: same size + mtime (within 2s) + same filename
+        let winner: FileEntry | undefined = avail.find(
+          (e) =>
+            matched.mtime > 0 &&
+            e.mtime > 0 &&
+            Math.abs(e.mtime - matched.mtime) <= 2000 &&
+            e.name.toLowerCase() === matched.nameLower
+        )
+
+        // Tier 2b: same size + mtime (unique candidate, supports move+rename)
+        if (!winner && matched.mtime > 0) {
+          const sameSizeMtime = avail.filter(
+            (e) => e.mtime > 0 && Math.abs(e.mtime - matched.mtime) <= 2000
           )
-          nextFileTags[newKey] = merged
-          delete nextFileTags[matched.oldKey]
-        }
-
-        // Move bookmarks
-        if (nextBookmarks[matched.oldKey]) {
-          const existingBms = nextBookmarks[newKey] || []
-          const existingIds = new Set(existingBms.map((b) => b.id))
-          const mergedBms = [
-            ...existingBms,
-            ...nextBookmarks[matched.oldKey].filter((b) => !existingIds.has(b.id))
-          ].sort((a, b) => a.startTime - b.startTime)
-          nextBookmarks[newKey] = mergedBms
-          delete nextBookmarks[matched.oldKey]
-        }
-
-        // Move custom thumbnail
-        if (nextCustomThumbnails[matched.oldKey]) {
-          if (!nextCustomThumbnails[newKey]) {
-            nextCustomThumbnails[newKey] = nextCustomThumbnails[matched.oldKey]
+          const legacySameSizeMtime = missingLegacy.filter(
+            (m) =>
+              !matchedOldKeys.has(m.oldKey) &&
+              m.size === matched.size &&
+              m.mtime > 0 &&
+              Math.abs(m.mtime - matched.mtime) <= 2000
+          )
+          if (sameSizeMtime.length === 1 && legacySameSizeMtime.length === 1) {
+            winner = sameSizeMtime[0]
           }
-          delete nextCustomThumbnails[matched.oldKey]
         }
 
-        // Move knownFile & fingerprint pointer
-        delete nextKnownFiles[matched.oldKey]
-        nextKnownFiles[newKey] = entry
-        delete nextFingerprints[matched.oldKey]
-        nextFingerprints[newKey] = matched.fingerprint
-        nextFingerprintMeta[matched.fingerprint] = {
-          fingerprint: matched.fingerprint,
-          size: matched.size,
-          lastPath: entry.path,
-          updatedAt: Date.now()
+        // Tier 2c: same size + same filename (unique candidate, supports cross-drive moves)
+        if (!winner) {
+          const sameSizeName = avail.filter((e) => e.name.toLowerCase() === matched.nameLower)
+          const legacySameSizeName = missingLegacy.filter(
+            (m) =>
+              !matchedOldKeys.has(m.oldKey) &&
+              m.size === matched.size &&
+              m.nameLower === matched.nameLower
+          )
+          if (sameSizeName.length === 1 && legacySameSizeName.length === 1) {
+            winner = sameSizeName[0]
+          }
         }
 
-        relinkedCount++
-        updatedPaths.push(entry.path)
+        if (winner) {
+          await migrateMatchedEntry(matched, winner, null)
+        }
+      }
+    }
+
+    const nextIndexedFiles: Record<string, IndexedFileEntry[]> = { ...db.indexedFiles }
+    if (migratedOldKeyToEntry.size > 0) {
+      for (const [wsId, list] of Object.entries(nextIndexedFiles)) {
+        nextIndexedFiles[wsId] = list.map((item) => {
+          const replacement = migratedOldKeyToEntry.get(normalizePathKey(item.path))
+          if (!replacement) return item
+          return {
+            ...replacement,
+            workspaceFolder: item.workspaceFolder
+          }
+        })
       }
     }
 
@@ -1393,82 +1770,126 @@ export class TagDbService {
         bookmarks: nextBookmarks,
         customThumbnails: nextCustomThumbnails,
         fileFingerprints: nextFingerprints,
-        fingerprintMetadata: nextFingerprintMeta
+        fingerprintMetadata: nextFingerprintMeta,
+        indexedFiles: nextIndexedFiles
       })
     }
 
     return { relinkedCount, updatedPaths }
   }
 
-  // --- Path Sync Helper ---
-  public handleFilePathChanged(oldPath: string, newPath: string): void {
+  // --- Path Sync Helper (supports both single file & directory tree moves/renames) ---
+  public handleFilePathChanged(oldPath: string, newPath: string): boolean {
     const db = this.loadDb()
-    const oldKey = normalizePathKey(oldPath)
-    const newKey = normalizePathKey(newPath)
-    if (oldKey === newKey) return
+    const oldResolved = path.resolve(oldPath)
+    const newResolved = path.resolve(newPath)
+    const oldKey = normalizePathKey(oldResolved)
+    const newKey = normalizePathKey(newResolved)
+    if (oldKey === newKey) return false
+
+    const oldKeyPrefix = oldKey.endsWith(path.sep) ? oldKey : `${oldKey}${path.sep}`
+    const remapPath = (candidatePath: string): string | null => {
+      const candidateKey = normalizePathKey(candidatePath)
+      if (candidateKey === oldKey) return newResolved
+      if (candidateKey.startsWith(oldKeyPrefix)) {
+        const rel = path.relative(oldResolved, path.resolve(candidatePath))
+        return path.join(newResolved, rel)
+      }
+      return null
+    }
 
     let changed = false
-    const nextFileTags = { ...db.fileTags }
-    if (nextFileTags[oldKey]) {
-      nextFileTags[newKey] = nextFileTags[oldKey]
-      delete nextFileTags[oldKey]
-      changed = true
-    }
-
-    const nextKnownFiles = { ...db.knownFiles }
-    if (nextKnownFiles[oldKey]) {
-      const oldEntry = nextKnownFiles[oldKey]
-      const newName = path.basename(newPath)
-      const newExt = oldEntry.isDirectory
-        ? ''
-        : path.extname(newName).replace(/^\./, '').toLowerCase()
-      nextKnownFiles[newKey] = {
-        ...oldEntry,
-        name: newName,
-        path: newPath,
-        extension: newExt
+    const nextFileTags: Record<string, string[]> = {}
+    for (const [k, tids] of Object.entries(db.fileTags)) {
+      const remapped = remapPath(db.knownFiles[k]?.path || k)
+      if (remapped) {
+        const targetKey = normalizePathKey(remapped)
+        nextFileTags[targetKey] = Array.from(new Set([...(nextFileTags[targetKey] || []), ...tids]))
+        changed = true
+      } else {
+        nextFileTags[k] = tids
       }
-      delete nextKnownFiles[oldKey]
-      changed = true
     }
 
-    const nextBookmarks = { ...db.bookmarks }
-    if (nextBookmarks[oldKey]) {
-      nextBookmarks[newKey] = nextBookmarks[oldKey]
-      delete nextBookmarks[oldKey]
-      changed = true
-    }
-
-    const nextCustomThumbnails = { ...db.customThumbnails }
-    if (nextCustomThumbnails[oldKey]) {
-      nextCustomThumbnails[newKey] = nextCustomThumbnails[oldKey]
-      delete nextCustomThumbnails[oldKey]
-      changed = true
-    }
-
-    const nextFingerprints = { ...(db.fileFingerprints || {}) }
-    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
-    if (nextFingerprints[oldKey]) {
-      const fp = nextFingerprints[oldKey]
-      nextFingerprints[newKey] = fp
-      delete nextFingerprints[oldKey]
-      if (nextFingerprintMeta[fp]) {
-        nextFingerprintMeta[fp] = {
-          ...nextFingerprintMeta[fp],
-          lastPath: newPath,
-          updatedAt: Date.now()
+    const nextKnownFiles: Record<string, FileEntry> = {}
+    for (const [k, entry] of Object.entries(db.knownFiles)) {
+      const remapped = remapPath(entry.path || k)
+      if (remapped) {
+        const targetKey = normalizePathKey(remapped)
+        const newName = path.basename(remapped)
+        const newExt = entry.isDirectory
+          ? ''
+          : path.extname(newName).replace(/^\./, '').toLowerCase()
+        nextKnownFiles[targetKey] = {
+          ...entry,
+          name: newName,
+          path: remapped,
+          extension: newExt
         }
+        changed = true
+      } else {
+        nextKnownFiles[k] = entry
       }
-      changed = true
+    }
+
+    const nextBookmarks: Record<string, VideoBookmark[]> = {}
+    for (const [k, list] of Object.entries(db.bookmarks)) {
+      const remapped = remapPath(db.knownFiles[k]?.path || k)
+      if (remapped) {
+        const targetKey = normalizePathKey(remapped)
+        const existing = nextBookmarks[targetKey] || []
+        const seenIds = new Set(existing.map((b) => b.id))
+        nextBookmarks[targetKey] = [
+          ...existing,
+          ...list.filter((b) => !seenIds.has(b.id))
+        ].sort((a, b) => a.startTime - b.startTime)
+        changed = true
+      } else {
+        nextBookmarks[k] = list
+      }
+    }
+
+    const nextCustomThumbnails: Record<string, CustomThumbnailEntry> = {}
+    for (const [k, entry] of Object.entries(db.customThumbnails)) {
+      const remapped = remapPath(db.knownFiles[k]?.path || k)
+      if (remapped) {
+        const targetKey = normalizePathKey(remapped)
+        nextCustomThumbnails[targetKey] = entry
+        changed = true
+      } else {
+        nextCustomThumbnails[k] = entry
+      }
+    }
+
+    const nextFingerprints: Record<string, string> = {}
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
+    for (const [k, fp] of Object.entries(db.fileFingerprints || {})) {
+      const origPath = nextFingerprintMeta[fp]?.lastPath || db.knownFiles[k]?.path || k
+      const remapped = remapPath(origPath)
+      if (remapped) {
+        const targetKey = normalizePathKey(remapped)
+        nextFingerprints[targetKey] = fp
+        if (nextFingerprintMeta[fp]) {
+          nextFingerprintMeta[fp] = {
+            ...nextFingerprintMeta[fp],
+            lastPath: remapped,
+            updatedAt: Date.now()
+          }
+        }
+        changed = true
+      } else {
+        nextFingerprints[k] = fp
+      }
     }
 
     const nextTempTrash = db.tempTrash.map((item) => {
-      if (normalizePathKey(item.path) === oldKey) {
+      const remapped = remapPath(item.path)
+      if (remapped) {
         changed = true
         return {
           ...item,
-          name: path.basename(newPath),
-          path: newPath
+          name: path.basename(remapped),
+          path: remapped
         }
       }
       return item
@@ -1477,13 +1898,14 @@ export class TagDbService {
     const nextIndexedFiles: Record<string, IndexedFileEntry[]> = {}
     for (const [wsId, list] of Object.entries(db.indexedFiles)) {
       nextIndexedFiles[wsId] = list.map((entry) => {
-        if (normalizePathKey(entry.path) === oldKey) {
+        const remapped = remapPath(entry.path)
+        if (remapped) {
           changed = true
-          const newName = path.basename(newPath)
+          const newName = path.basename(remapped)
           return {
             ...entry,
             name: newName,
-            path: newPath,
+            path: remapped,
             extension: path.extname(newName).replace(/^\./, '').toLowerCase()
           }
         }
@@ -1504,6 +1926,7 @@ export class TagDbService {
         fingerprintMetadata: nextFingerprintMeta
       })
     }
+    return changed
   }
 }
 

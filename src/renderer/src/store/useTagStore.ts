@@ -17,6 +17,19 @@ import { normalizePathKey } from '../utils/pathKey'
 
 export { normalizePathKey }
 
+export const TAG_TYPE_SLOT_PREFIX = 'type:'
+
+export function toTagTypeSlotValue(typeId: string): string {
+  return `${TAG_TYPE_SLOT_PREFIX}${typeId}`
+}
+
+export function parseTagTypeSlotId(slotValue: string | null | undefined): string | null {
+  if (!slotValue || typeof slotValue !== 'string') return null
+  return slotValue.startsWith(TAG_TYPE_SLOT_PREFIX)
+    ? slotValue.slice(TAG_TYPE_SLOT_PREFIX.length) || null
+    : null
+}
+
 function createEmptyTagSlots(): Record<number, string | null> {
   const slots: Record<number, string | null> = {}
   for (let i = 1; i <= 18; i++) {
@@ -167,12 +180,18 @@ interface TagStoreState extends TagDatabaseState {
     action: 'add' | 'remove' | 'toggle'
   ) => Promise<'add' | 'remove' | null>
   clearTagsFromFiles: (files: FileEntry[]) => Promise<boolean>
+  cycleTagTypeOnFiles: (files: FileEntry[], typeId: string) => Promise<Tag | null>
   applyTagToBookmark: (
     filePath: string,
     bookmarkId: string,
     tagId: string,
     action: 'add' | 'remove' | 'toggle'
   ) => Promise<'add' | 'remove' | null>
+  cycleTagTypeOnBookmark: (
+    filePath: string,
+    bookmarkId: string,
+    typeId: string
+  ) => Promise<Tag | null>
   applyTagSlotToSelectedFiles: (slotId: number, advanceAfter?: boolean) => Promise<void>
   setHighlightedTagSlot: (slotId: number, action: 'add' | 'remove', tagName: string) => void
   saveTagSlotPreset: (name: string) => Promise<boolean>
@@ -799,6 +818,20 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     return false
   },
 
+  cycleTagTypeOnFiles: async (files: FileEntry[], typeId: string) => {
+    if (files.length === 0) return null
+    if (typeof window !== 'undefined' && window.electronAPI?.cycleTagTypeOnFiles) {
+      const res = await window.electronAPI.cycleTagTypeOnFiles(files, typeId)
+      await get().loadTagDb()
+      if (useExplorerStore.getState().viewSource === 'tags') {
+        const currentSelected = useExplorerStore.getState().selectedFile?.path
+        get().syncExplorerWithTagView(currentSelected)
+      }
+      return res.appliedTag
+    }
+    return null
+  },
+
   applyTagToBookmark: async (
     filePath: string,
     bookmarkId: string,
@@ -817,22 +850,82 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     return null
   },
 
+  cycleTagTypeOnBookmark: async (filePath: string, bookmarkId: string, typeId: string) => {
+    if (typeof window !== 'undefined' && window.electronAPI?.cycleTagTypeOnBookmark) {
+      const res = await window.electronAPI.cycleTagTypeOnBookmark(filePath, bookmarkId, typeId)
+      await get().loadTagDb()
+      if (useExplorerStore.getState().viewSource === 'tags') {
+        const currentSelected = useExplorerStore.getState().selectedFile?.path
+        get().syncExplorerWithTagView(currentSelected)
+      }
+      return res.appliedTag
+    }
+    return null
+  },
+
   applyTagSlotToSelectedFiles: async (slotId: number, advanceAfter = false) => {
     const {
       tagSlots,
+      tagTypes,
       tags,
       selectedBookmark,
       applyTagToFiles,
+      cycleTagTypeOnFiles,
       applyTagToBookmark,
-      setHighlightedTagSlot
+      cycleTagTypeOnBookmark,
+      setHighlightedTagSlot,
+      showToast
     } = get()
-    const tagId = tagSlots[slotId]
-    if (!tagId) return
-
-    const tag = tags.find((t) => t.id === tagId)
-    if (!tag) return
+    const slotValue = tagSlots[slotId]
+    if (!slotValue) return
 
     const explorer = useExplorerStore.getState()
+    const cycleTypeId = parseTagTypeSlotId(slotValue)
+
+    if (cycleTypeId) {
+      const tagType = tagTypes.find((tt) => tt.id === cycleTypeId)
+      if (!tagType) return
+
+      if (
+        selectedBookmark &&
+        explorer.selectedFile &&
+        normalizePathKey(selectedBookmark.filePath) === normalizePathKey(explorer.selectedFile.path)
+      ) {
+        const appliedTag = await cycleTagTypeOnBookmark(
+          selectedBookmark.filePath,
+          selectedBookmark.bookmarkId,
+          cycleTypeId
+        )
+        if (appliedTag) {
+          setHighlightedTagSlot(slotId, 'add', `★ ↻ ${appliedTag.name}`)
+        } else {
+          showToast(`'${tagType.name}' 타입에 등록된 태그가 없습니다.`)
+        }
+        return
+      }
+
+      let targetFiles = explorer.files.filter((f) => explorer.selectedFilePaths.has(f.path))
+      if (targetFiles.length === 0 && explorer.selectedFile) {
+        targetFiles = [explorer.selectedFile]
+      }
+      if (targetFiles.length === 0) return
+
+      const appliedTag = await cycleTagTypeOnFiles(targetFiles, cycleTypeId)
+      if (appliedTag) {
+        setHighlightedTagSlot(slotId, 'add', `↻ ${appliedTag.name}`)
+      } else {
+        showToast(`'${tagType.name}' 타입에 등록된 태그가 없습니다.`)
+      }
+
+      if (advanceAfter && explorer.files.length > 1) {
+        explorer.nextFile()
+      }
+      return
+    }
+
+    const tagId = slotValue
+    const tag = tags.find((t) => t.id === tagId)
+    if (!tag) return
 
     // If a bookmark is currently selected for the active file, tag that bookmark!
     if (
