@@ -4,7 +4,12 @@
 
 ---
 
-## 🌟 v2.7.0 주요 기능 (What's New & Key Features)
+## 🌟 v2.7.1 주요 기능 (What's New & Key Features)
+
+### v2.7.1 수정 및 개선
+- **미리보기 화면 & 재생바 마우스 커서 썸네일 미리보기 안정화**:
+  - 재생바뿐만 아니라 **동영상 미리보기 화면 위**에서도 마우스 커서 위치에 맞춘 **프레임 썸네일 카드**가 재생바 위쪽에 즉시 표시되도록 수정했습니다.
+  - 마우스 이동 시 프레임 추출이 매 픽셀마다 취소되던 문제와 숨김 `<video>` (`display: none`) 디코딩 미동작 문제를 해결하고, 커서 X 좌표에 맞춘 픽셀 단위 정렬과 10-bit/영상 끝 구간(EOF) FFmpeg `/thumb` 폴백을 추가했습니다.
 
 ### v2.7.0 신규 기능
 - **태그 복사 & 붙여넣기**:
@@ -134,11 +139,11 @@
 
 ## 📦 다운로드 (Download)
 
-설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.7.0-windows-x64.zip`)을 제공합니다:
+설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.7.1-windows-x64.zip`)을 제공합니다:
 
-👉 **[최신 릴리스 다운로드 (v2.7.0)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
+👉 **[최신 릴리스 다운로드 (v2.7.1)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
 
-1. 위 링크에서 `fast-media-organizer-v2.7.0-windows-x64.zip`을 다운로드합니다.
+1. 위 링크에서 `fast-media-organizer-v2.7.1-windows-x64.zip`을 다운로드합니다.
 2. 압축을 풀고 `fast-media-organizer.exe`를 실행하면 바로 사용할 수 있습니다.
 
 ---

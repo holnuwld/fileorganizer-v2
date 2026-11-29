@@ -422,6 +422,91 @@ export class VideoPipelineService {
     return info
   }
 
+  private runThumbExtract(
+    ffmpeg: string,
+    filePath: string,
+    seekSec: number,
+    req: http.IncomingMessage,
+    onDone: (buf: Buffer | null, timedOut: boolean) => void
+  ): void {
+    const args = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-ss',
+      seekSec.toFixed(3),
+      '-i',
+      filePath,
+      '-frames:v',
+      '1',
+      '-vf',
+      'scale=200:120:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,format=yuvj420p',
+      '-strict',
+      '-1',
+      '-q:v',
+      '6',
+      '-f',
+      'image2pipe',
+      '-vcodec',
+      'mjpeg',
+      'pipe:1'
+    ]
+
+    const child = spawn(ffmpeg, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    this.activeProcesses.add(child)
+
+    let finished = false
+    const chunks: Buffer[] = []
+    child.stdout.on('data', (c: Buffer) => {
+      chunks.push(c)
+    })
+
+    const finish = (buf: Buffer | null, timedOut: boolean): void => {
+      if (finished) return
+      finished = true
+      clearTimeout(timeout)
+      req.off('close', onReqClose)
+      this.activeProcesses.delete(child)
+      onDone(buf, timedOut)
+    }
+
+    const onReqClose = (): void => {
+      if (this.activeProcesses.has(child)) {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }
+      finish(null, false)
+    }
+
+    const timeout = setTimeout(() => {
+      if (this.activeProcesses.has(child)) {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }
+      finish(null, true)
+    }, 4500)
+
+    req.on('close', onReqClose)
+
+    child.on('close', () => {
+      finish(Buffer.concat(chunks), false)
+    })
+
+    child.on('error', (err) => {
+      console.error('[video-pipeline] thumb ffmpeg error:', err)
+      finish(null, false)
+    })
+  }
+
   private handleThumbRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -444,7 +529,7 @@ export class VideoPipelineService {
     if (req.method === 'HEAD') {
       res.writeHead(200, {
         'Content-Type': 'image/jpeg',
-        'Cache-Control': 'private, max-age=60',
+        'Cache-Control': 'private, max-age=120',
         'Access-Control-Allow-Origin': '*'
       })
       res.end()
@@ -454,79 +539,19 @@ export class VideoPipelineService {
     const rawT = Number(reqUrl.searchParams.get('t') || '0')
     const startSec = Number.isFinite(rawT) && rawT > 0 ? rawT : 0
 
-    const args = [
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-ss',
-      startSec.toFixed(3),
-      '-i',
-      filePath,
-      '-frames:v',
-      '1',
-      '-vf',
-      'scale=160:-2:flags=fast_bilinear',
-      '-q:v',
-      '6',
-      '-f',
-      'image2pipe',
-      '-vcodec',
-      'mjpeg',
-      'pipe:1'
-    ]
-
-    const child = spawn(ffmpeg, args, {
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    })
-    this.activeProcesses.add(child)
-
-    const timeout = setTimeout(() => {
-      if (this.activeProcesses.has(child)) {
-        this.activeProcesses.delete(child)
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // ignore
-        }
-        if (!res.headersSent) {
-          res.writeHead(504)
-        }
-        if (!res.writableEnded) {
-          res.end()
-        }
+    const sendResponse = (buf: Buffer | null, timedOut: boolean): void => {
+      if (req.destroyed || res.writableEnded) return
+      if (timedOut) {
+        if (!res.headersSent) res.writeHead(504)
+        res.end()
+        return
       }
-    }, 4500)
-
-    const chunks: Buffer[] = []
-    child.stdout.on('data', (c: Buffer) => {
-      chunks.push(c)
-    })
-
-    const cleanup = (): void => {
-      clearTimeout(timeout)
-      if (this.activeProcesses.has(child)) {
-        this.activeProcesses.delete(child)
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    req.on('close', cleanup)
-
-    child.on('close', () => {
-      clearTimeout(timeout)
-      this.activeProcesses.delete(child)
-      const buf = Buffer.concat(chunks)
       if (!res.headersSent) {
-        if (buf.length > 0) {
+        if (buf && buf.length > 0) {
           res.writeHead(200, {
             'Content-Type': 'image/jpeg',
             'Content-Length': String(buf.length),
-            'Cache-Control': 'private, max-age=60',
+            'Cache-Control': 'private, max-age=120',
             'Access-Control-Allow-Origin': '*'
           })
           res.end(buf)
@@ -537,18 +562,14 @@ export class VideoPipelineService {
       } else if (!res.writableEnded) {
         res.end()
       }
-    })
+    }
 
-    child.on('error', (err) => {
-      clearTimeout(timeout)
-      this.activeProcesses.delete(child)
-      console.error('[video-pipeline] thumb ffmpeg error:', err)
-      if (!res.headersSent) {
-        res.writeHead(500)
+    this.runThumbExtract(ffmpeg, filePath, startSec, req, (buf, timedOut) => {
+      if (!timedOut && (!buf || buf.length === 0) && startSec > 0 && !req.destroyed && !res.headersSent) {
+        this.runThumbExtract(ffmpeg, filePath, 0, req, sendResponse)
+        return
       }
-      if (!res.writableEnded) {
-        res.end()
-      }
+      sendResponse(buf, timedOut)
     })
   }
 

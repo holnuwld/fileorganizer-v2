@@ -2101,6 +2101,56 @@ app.whenReady().then(async () => {
     assert.ok(thumbRes.body.length > 200, 'Expected non-empty JPEG thumbnail payload')
     assert.strictEqual(thumbRes.body[0], 0xff)
     assert.strictEqual(thumbRes.body[1], 0xd8)
+
+    // EOF fallback: requesting a timestamp past video duration must still yield a valid JPEG
+    const eofThumbUrl = `http://127.0.0.1:${port}/thumb?path=${encodeURIComponent(sampleVid)}&t=999`
+    const eofRes = await new Promise((resolve, reject) => {
+      http
+        .get(eofThumbUrl, (res) => {
+          const chunks = []
+          res.on('data', (d) => chunks.push(d))
+          res.on('end', () =>
+            resolve({
+              statusCode: res.statusCode,
+              contentType: res.headers['content-type'],
+              body: Buffer.concat(chunks)
+            })
+          )
+        })
+        .on('error', reject)
+    })
+    assert.strictEqual(eofRes.statusCode, 200)
+    assert.strictEqual(eofRes.contentType, 'image/jpeg')
+    assert.ok(eofRes.body.length > 200, 'Expected non-empty JPEG payload on EOF fallback')
+    assert.strictEqual(eofRes.body[0], 0xff)
+    assert.strictEqual(eofRes.body[1], 0xd8)
+
+    // Regression checks for MediaPreview hover thumbnail & video-pipeline pixel format
+    const mediaPreviewSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'MediaPreview.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      mediaPreviewSrc.includes('updateHoverSeekFromElement(videoViewportRef.current, e.clientX, true)'),
+      'videoViewportRef hover must pass showThumb=true'
+    )
+    assert.ok(
+      !/ref=\{hoverVideoRef\}[\s\S]{0,200}className="hidden"/.test(mediaPreviewSrc),
+      'hoverVideoRef must not use display:none (className="hidden")'
+    )
+    assert.ok(
+      mediaPreviewSrc.includes('hoverBucket,') && !mediaPreviewSrc.includes('hoverSeekInfo?.time,'),
+      'Hover thumbnail effect must depend on quantized hoverBucket rather than raw hoverSeekInfo?.time'
+    )
+
+    const videoPipelineSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'main', 'video-pipeline.ts'),
+      'utf8'
+    )
+    assert.ok(
+      videoPipelineSrc.includes('format=yuvj420p'),
+      'handleThumbRequest must normalize pixel format with format=yuvj420p for MJPEG output'
+    )
   })
 
   await test('5.29 Tag copy-paste merge & ArrowUp/ArrowDown volume auto-unmute regression checks', async () => {
