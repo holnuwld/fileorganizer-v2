@@ -4,9 +4,9 @@
 
 ---
 
-## 🌟 v2.2.0 주요 기능 (What's New & Key Features)
+## 🌟 v2.2.1 주요 기능 (What's New & Key Features)
 
-### 0. v2.2.0 신규 기능
+### 0. v2.2.0 / v2.2.1 신규 기능 & 재생 수정
 - **하이브리드 동영상 디코딩 & GPU 색공간 보정 파이프라인**:
   - `ffprobe` 기반 사전 분석으로 표준 H.264(`NV12`/`YUV420P`)는 **GPU 하드웨어 디코딩(`HW`)**을 유지해 CPU 점유율을 낮추고, 특수 색공간(`GBR`, `reserved`/`unknown` 색역 메타데이터) 및 구형 MPEG-4 Part 2(`mp4v`)·타임스탬프 손상 영상은 **멀티스레드 FFmpeg SW 디코딩(`+genpts+igndts+discardcorrupt` / CFR 안정화)**으로 자동 전환합니다.
   - HW 디코딩 중 오류 또는 **1.8초 이상 프레임 정지(FPS=0)** 감지 시 자동으로 `SW-FFmpeg` 스트림으로 전환되며, 헤더 배지를 클릭해 수동 전환도 가능합니다.
@@ -77,11 +77,11 @@
 
 ## 📦 다운로드 (Download)
 
-설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.2.0-windows-x64.zip`)을 제공합니다:
+설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.2.1-windows-x64.zip`)을 제공합니다:
 
-👉 **[최신 릴리스 다운로드 (v2.2.0)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
+👉 **[최신 릴리스 다운로드 (v2.2.1)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
 
-1. 위 링크에서 `fast-media-organizer-v2.2.0-windows-x64.zip`을 다운로드합니다.
+1. 위 링크에서 `fast-media-organizer-v2.2.1-windows-x64.zip`을 다운로드합니다.
 2. 압축을 풀고 `fast-media-organizer.exe`를 실행하면 바로 사용할 수 있습니다.
 
 ---

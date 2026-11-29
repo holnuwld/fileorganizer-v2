@@ -450,6 +450,17 @@ export class VideoPipelineService {
     const hasAudio = reqUrl.searchParams.get('audio') !== '0'
     const fpsParam = Number(reqUrl.searchParams.get('fps') || '0')
     const fmt = reqUrl.searchParams.get('fmt') === 'webm' ? 'webm' : 'mp4'
+    const contentType = fmt === 'webm' ? 'video/webm' : 'video/mp4'
+
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*'
+      })
+      res.end()
+      return
+    }
 
     const args: string[] = ['-hide_banner', '-loglevel', 'error']
 

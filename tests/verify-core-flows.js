@@ -10,7 +10,7 @@
 
 const fs = require('fs')
 const http = require('http')
-const { execFileSync } = require('child_process')
+const { execFileSync, spawnSync } = require('child_process')
 const path = require('path')
 const os = require('os')
 const assert = require('assert')
@@ -68,6 +68,7 @@ const ipcRendererMock = {
 }
 
 // Mock Electron for plain Node runtime
+const registeredSchemes = []
 require.cache[require.resolve('electron')] = {
   exports: {
     app: {
@@ -77,7 +78,9 @@ require.cache[require.resolve('electron')] = {
       quit: () => {}
     },
     protocol: {
-      registerSchemesAsPrivileged: () => {},
+      registerSchemesAsPrivileged: (schemes) => {
+        if (Array.isArray(schemes)) registeredSchemes.push(...schemes)
+      },
       handle: () => {}
     },
     ipcMain: ipcMainMock,
@@ -104,7 +107,12 @@ require.cache[require.resolve('electron')] = {
 const { storeService, ConfigStore, DEFAULT_SETTINGS } = require('../src/main/store.ts')
 const { tagDbService, TagDbService, normalizePathKey } = require('../src/main/tag-db.ts')
 const { fsService, FsService, generateNonConflictingPath } = require('../src/main/fs-service.ts')
-const { filePathToMediaUrl, mediaUrlToFilePath, MEDIA_SCHEME } = require('../src/main/protocol.ts')
+const {
+  filePathToMediaUrl,
+  mediaUrlToFilePath,
+  MEDIA_SCHEME,
+  registerMediaScheme
+} = require('../src/main/protocol.ts')
 const { classifyVideoProbe, videoPipelineService } = require('../src/main/video-pipeline.ts')
 const { registerIpcHandlers } = require('../src/main/ipc-handlers.ts')
 
@@ -1314,6 +1322,206 @@ async function runAllTests() {
       }
     } finally {
       videoPipelineService.stopServer()
+    }
+  })
+
+  await test('5.17 Real Electron CSP + corsEnabled media:// + SW FFmpeg live playback & WebGL2 regression', async () => {
+    const htmlPath = path.join(__dirname, '..', 'src', 'renderer', 'index.html')
+    const htmlContent = fs.readFileSync(htmlPath, 'utf8')
+    const cspMatch = htmlContent.match(/content="([^"]+)"/i)
+    assert.ok(cspMatch, 'index.html must define Content-Security-Policy')
+    const cspString = cspMatch[1]
+    assert.ok(cspString.includes('media-src'), 'CSP must declare media-src')
+    assert.ok(cspString.includes('media:'), 'CSP media-src must allow media:')
+    assert.ok(cspString.includes('http://127.0.0.1:*'), 'CSP media-src must allow local stream')
+
+    registeredSchemes.length = 0
+    registerMediaScheme()
+    const mediaSchemeCfg = registeredSchemes.find((s) => s.scheme === 'media')
+    assert.ok(
+      mediaSchemeCfg && mediaSchemeCfg.privileges && mediaSchemeCfg.privileges.corsEnabled === true,
+      'media:// scheme must enable corsEnabled: true'
+    )
+
+    const electronExe = path.join(__dirname, '..', 'node_modules', 'electron', 'dist', 'electron.exe')
+    const ffmpegExe = videoPipelineService.getFfmpegPath()
+    assert.ok(fs.existsSync(electronExe), 'Electron binary must exist for headless playback test')
+    assert.ok(ffmpegExe && fs.existsSync(ffmpegExe), 'ffmpeg-static binary must exist')
+
+    const elDir = path.join(TEST_ROOT, 'electron-playback')
+    fs.mkdirSync(elDir, { recursive: true })
+    const h264File = path.join(elDir, 'case2-h264.mp4')
+    const gbrFile = path.join(elDir, 'case1-gbr.mp4')
+    const mp4vFile = path.join(elDir, 'case3-mp4v.mp4')
+
+    execFileSync(
+      ffmpegExe,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=green:s=160x90:r=25:d=0.6',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=f=440:d=0.6',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        h264File
+      ],
+      { stdio: 'pipe', windowsHide: true }
+    )
+    execFileSync(
+      ffmpegExe,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=blue:s=160x90:r=25:d=0.6',
+        '-c:v',
+        'libx264rgb',
+        '-pix_fmt',
+        'gbrp',
+        gbrFile
+      ],
+      { stdio: 'pipe', windowsHide: true }
+    )
+    execFileSync(
+      ffmpegExe,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=red:s=160x90:r=25:d=0.6',
+        '-c:v',
+        'mpeg4',
+        '-pix_fmt',
+        'yuv420p',
+        mp4vFile
+      ],
+      { stdio: 'pipe', windowsHide: true }
+    )
+
+    const electronTestHtml = path.join(elDir, 'test.html')
+    fs.writeFileSync(
+      electronTestHtml,
+      `<!doctype html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${cspString}"></head><body></body></html>`
+    )
+
+    const runnerJs = path.join(elDir, 'runner.js')
+    const runnerScript = `
+const { app, BrowserWindow, protocol } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { Readable } = require('stream');
+const http = require('http');
+const { spawn } = require('child_process');
+const ffmpeg = ${JSON.stringify(ffmpegExe)};
+const files = ${JSON.stringify({ h264File, gbrFile, mp4vFile })};
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'media',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true }
+}]);
+
+app.whenReady().then(async () => {
+  protocol.handle('media', (req) => {
+    const fp = decodeURIComponent(new URL(req.url).searchParams.get('p'));
+    const st = fs.statSync(fp);
+    return new Response(Readable.toWeb(fs.createReadStream(fp)), {
+      status: 200,
+      headers: {
+        'Content-Type': 'video/mp4',
+        'Content-Length': String(st.size),
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length'
+      }
+    });
+  });
+
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const fp = u.searchParams.get('p');
+    const args = [
+      '-hide_banner','-loglevel','error',
+      '-fflags','+genpts+igndts+discardcorrupt','-err_detect','ignore_err',
+      '-threads','0','-i',fp,
+      '-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:flags=fast_bilinear,format=yuv420p',
+      '-fps_mode','cfr','-avoid_negative_ts','make_zero',
+      '-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-crf','20','-pix_fmt','yuv420p','-g','30',
+      '-an','-f','mp4','-movflags','frag_keyframe+empty_moov+default_base_moof','pipe:1'
+    ];
+    res.writeHead(200, { 'Content-Type': 'video/mp4', 'Access-Control-Allow-Origin': '*' });
+    const c = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore','pipe','pipe'] });
+    c.stdout.pipe(res);
+    req.on('close', () => { try { c.kill('SIGKILL'); } catch {} });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+
+  const win = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true } });
+  await win.loadFile(${JSON.stringify(electronTestHtml)});
+
+  const js = [
+    '(async () => {',
+    '  const runOne = (label, src, crossOrigin, testWebgl) => new Promise((resolve) => {',
+    '    const v = document.createElement("video");',
+    '    v.muted = true;',
+    '    if (crossOrigin) v.crossOrigin = crossOrigin;',
+    '    v.src = src;',
+    '    const timer = setTimeout(() => resolve({ label, ok: false, err: "timeout", rs: v.readyState }), 6000);',
+    '    v.onloadeddata = () => {',
+    '      clearTimeout(timer);',
+    '      let webglOk = !testWebgl;',
+    '      if (testWebgl) {',
+    '        try {',
+    '          const c = document.createElement("canvas"); c.width = 32; c.height = 32;',
+    '          const gl = c.getContext("webgl2");',
+    '          if (gl) { const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v); webglOk = true; }',
+    '        } catch { webglOk = false; }',
+    '      }',
+    '      resolve({ label, ok: true, w: v.videoWidth, h: v.videoHeight, webglOk });',
+    '    };',
+    '    v.onerror = () => {',
+    '      clearTimeout(timer);',
+    '      resolve({ label, ok: false, code: v.error && v.error.code, msg: v.error && v.error.message });',
+    '    };',
+    '  });',
+    '  const files = ' + JSON.stringify(files) + ';',
+    '  return [',
+    '    await runOne("h264-hw-no-cors", "media://local/?p=" + encodeURIComponent(files.h264File), null, false),',
+    '    await runOne("h264-hw-cors-webgl2", "media://local/?p=" + encodeURIComponent(files.h264File), "anonymous", true),',
+    '    await runOne("gbr-sw-ffmpeg", "http://127.0.0.1:" + ' + port + ' + "/stream?p=" + encodeURIComponent(files.gbrFile), "anonymous", true),',
+    '    await runOne("mp4v-sw-ffmpeg", "http://127.0.0.1:" + ' + port + ' + "/stream?p=" + encodeURIComponent(files.mp4vFile), "anonymous", true)',
+    '  ];',
+    '})()'
+  ].join('\\n');
+
+  const results = await win.webContents.executeJavaScript(js);
+  console.log('ELECTRON_PLAYBACK_JSON=' + JSON.stringify(results));
+  srv.close();
+  app.quit();
+}).catch((err) => { console.error(err); app.exit(1); });
+`;
+    fs.writeFileSync(runnerJs, runnerScript)
+    const runRes = spawnSync(electronExe, [runnerJs], { encoding: 'utf8', timeout: 30000 })
+    assert.strictEqual(runRes.status, 0, `Electron runner failed: ${runRes.stderr}`)
+    const match = (runRes.stdout || '').match(/ELECTRON_PLAYBACK_JSON=(\[.*\])/)
+    assert.ok(match, `Missing ELECTRON_PLAYBACK_JSON in stdout: ${runRes.stdout}`)
+    const parsed = JSON.parse(match[1])
+    assert.strictEqual(parsed.length, 4)
+    for (const item of parsed) {
+      assert.strictEqual(item.ok, true, `Playback failed for ${item.label}: ${JSON.stringify(item)}`)
+      assert.ok(item.w > 0 && item.h > 0, `Invalid video dimensions for ${item.label}`)
+      assert.strictEqual(item.webglOk, true, `WebGL2 upload failed for ${item.label}`)
     }
   })
 

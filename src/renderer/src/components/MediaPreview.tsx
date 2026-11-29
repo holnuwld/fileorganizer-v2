@@ -872,8 +872,17 @@ export const MediaPreview: React.FC = () => {
                 <video
                   ref={videoRef}
                   src={activeVideoSrc}
-                  crossOrigin="anonymous"
+                  crossOrigin={
+                    useShaderCanvas || activeDecodeMode === 'sw-ffmpeg' ? 'anonymous' : undefined
+                  }
                   onError={() => {
+                    const mediaErr = videoRef.current?.error
+                    console.warn('[MediaPreview] Video element error:', {
+                      mode: activeDecodeMode,
+                      code: mediaErr?.code,
+                      message: mediaErr?.message,
+                      src: activeVideoSrc
+                    })
                     if (
                       activeDecodeMode === 'hw-direct' &&
                       probeInfo?.streamUrl &&

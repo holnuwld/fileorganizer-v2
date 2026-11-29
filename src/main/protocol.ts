@@ -18,7 +18,8 @@ export function registerMediaScheme(): void {
         secure: true,
         supportFetchAPI: true,
         stream: true,
-        bypassCSP: true
+        bypassCSP: true,
+        corsEnabled: true
       }
     }
   ])
@@ -193,7 +194,8 @@ export function registerMediaProtocol(): void {
             'Content-Length': String(chunkSize),
             'Content-Type': mimeType,
             'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'Access-Control-Allow-Origin': '*'
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length'
           }
         })
       }
@@ -213,7 +215,8 @@ export function registerMediaProtocol(): void {
           'Content-Type': mimeType,
           'Accept-Ranges': 'bytes',
           'Cache-Control': 'no-cache, no-store, must-revalidate',
-          'Access-Control-Allow-Origin': '*'
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length'
         }
       })
     } catch (err) {
