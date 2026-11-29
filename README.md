@@ -4,7 +4,22 @@
 
 ---
 
-## 🌟 v2.1.0 주요 기능 (What's New & Key Features)
+## 🌟 v2.2.0 주요 기능 (What's New & Key Features)
+
+### 0. v2.2.0 신규 기능
+- **하이브리드 동영상 디코딩 & GPU 색공간 보정 파이프라인**:
+  - `ffprobe` 기반 사전 분석으로 표준 H.264(`NV12`/`YUV420P`)는 **GPU 하드웨어 디코딩(`HW`)**을 유지해 CPU 점유율을 낮추고, 특수 색공간(`GBR`, `reserved`/`unknown` 색역 메타데이터) 및 구형 MPEG-4 Part 2(`mp4v`)·타임스탬프 손상 영상은 **멀티스레드 FFmpeg SW 디코딩(`+genpts+igndts+discardcorrupt` / CFR 안정화)**으로 자동 전환합니다.
+  - HW 디코딩 중 오류 또는 **1.8초 이상 프레임 정지(FPS=0)** 감지 시 자동으로 `SW-FFmpeg` 스트림으로 전환되며, 헤더 배지를 클릭해 수동 전환도 가능합니다.
+  - `WebGL2` GPU 셰이더 캔버스로 미지정(`reserved`) 색역을 해상도 기준 표준 색역(**BT.709 HD / BT.601 SD**)으로 자동 보정합니다 (WebGL2 미지원 시 기본 `<video>`로 자동 폴백).
+- **탐색기 하단 선택 파일 적용 태그 바 & 로딩 `%` 표시**:
+  - 폴더 로딩 시 하단 우측에 진행률(`%`)을 작게 표시합니다.
+  - 선택된 파일(단일/다중 선택 합집합)의 적용 태그 목록을 탐색기 하단에 모두 표시하며, 개별 태그 `×` 삭제 및 **`태그 전체 삭제`** 버튼을 제공합니다.
+- **콘텐츠 핑거프린트 기반 이동/이름변경 자동 태그 복구**:
+  - 파일 위치가 바뀌거나 파일명이 변경되어도(내부 데이터 동일 시) `SHA-256` 부분 핑거프린트(파일 크기 + 앞/중간/뒤 각 64KB)를 매칭해 태그·북마크·커스텀 썸네일을 자동으로 다시 연결합니다.
+  - *(제한 사항: 0바이트 빈 파일, 재인코딩/편집으로 바이트 또는 크기가 바뀐 파일, 원본 파일이 원래 경로에 그대로 남아 있는 복사본, 그리고 v2.2 실행 전에 이미 이동된 기존 파일은 자동 복구 대상에서 제외됩니다.)*
+- **태그 탐색 패널 드래그 순서 조절 & 미태그 파일 보기**:
+  - 태그 타입과 개별 태그를 드래그하여 원하는 위치나 다른 태그 타입으로 순서를 재배치할 수 있습니다.
+  - **`미태그 파일만 보기`** 체크박스로 태그가 하나도 없는 파일만 모아볼 수 있습니다.
 
 ### 1. 파일 이동 모드 ↔ 태그 관리 모드 전환 (`Ctrl + M`)
 - 상단 툴바 토글 버튼 또는 `Ctrl + M`으로 **파일 이동 모드**와 **태그 관리 모드**를 즉시 전환할 수 있습니다.
@@ -62,11 +77,11 @@
 
 ## 📦 다운로드 (Download)
 
-설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.1.0-windows-x64.zip`)을 제공합니다:
+설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.2.0-windows-x64.zip`)을 제공합니다:
 
-👉 **[최신 릴리스 다운로드 (v2.1.0)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
+👉 **[최신 릴리스 다운로드 (v2.2.0)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
 
-1. 위 링크에서 `fast-media-organizer-v2.1.0-windows-x64.zip`을 다운로드합니다.
+1. 위 링크에서 `fast-media-organizer-v2.2.0-windows-x64.zip`을 다운로드합니다.
 2. 압축을 풀고 `fast-media-organizer.exe`를 실행하면 바로 사용할 수 있습니다.
 
 ---
@@ -77,7 +92,7 @@
 - **Frontend Core**: React 19, TypeScript, Vite (`electron-vite`)
 - **Styling**: Tailwind CSS v4, Lucide React Icons
 - **State Management**: Zustand
-- **Media Streaming**: 커스텀 Range Request 프로토콜 (`media://`)
+- **Media Streaming & Decoding**: 커스텀 Range Request 프로토콜 (`media://`), 내장 `ffmpeg-static` / `ffprobe-static` 하이브리드 스트리밍, WebGL2 GPU 셰이더 색역 보정
 - **Packager**: Electron-Builder
 
 ---

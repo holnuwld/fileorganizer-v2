@@ -5,7 +5,15 @@ import icon from '../../resources/icon.png?asset'
 import { registerMediaScheme, registerMediaProtocol } from './protocol'
 import { registerIpcHandlers } from './ipc-handlers'
 import { storeService } from './store'
+import { videoPipelineService } from './video-pipeline'
 import { WindowBounds } from '../preload/types'
+
+// Enable hardware acceleration features and keep WebGL/D3D11VA active across GPUs
+app.commandLine.appendSwitch('ignore-gpu-blocklist')
+app.commandLine.appendSwitch(
+  'enable-features',
+  'PlatformEncryptedDolbyVision,CanvasOopRasterization'
+)
 
 // Register custom protocol schemes with privileges before app is ready
 registerMediaScheme()
@@ -118,6 +126,11 @@ app.whenReady().then(() => {
   // Register media:// streaming protocol
   registerMediaProtocol()
 
+  // Start local FFmpeg fallback/repair stream server
+  videoPipelineService.startServer().catch((err) => {
+    console.warn('[main] Failed to start video pipeline server:', err)
+  })
+
   // Register all IPC communication handlers
   registerIpcHandlers()
 
@@ -132,6 +145,11 @@ app.whenReady().then(() => {
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+// Stop child FFmpeg processes cleanly before quitting
+app.on('before-quit', () => {
+  videoPipelineService.stopServer()
 })
 
 // Quit when all windows are closed, except on macOS.

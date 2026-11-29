@@ -91,6 +91,7 @@ interface TagStoreState extends TagDatabaseState {
   selectedFileTagIds: Set<string>
   selectedBookmarkTagIds: Set<string>
   showBookmarksOnly: boolean
+  showUntaggedOnly: boolean
   selectedBookmark: { filePath: string; bookmarkId: string } | null
   randomPlayEnabled: boolean
   randomRangeBookmarksOnly: boolean
@@ -130,6 +131,7 @@ interface TagStoreState extends TagDatabaseState {
     patch: { name?: string; color?: string; order?: number }
   ) => Promise<TagType | null>
   deleteTagType: (id: string) => Promise<boolean>
+  reorderTagTypes: (orderedIds: string[]) => Promise<void>
 
   // Tags
   createTag: (name: string, typeId: string, color?: string) => Promise<Tag | null>
@@ -138,11 +140,13 @@ interface TagStoreState extends TagDatabaseState {
     patch: { name?: string; typeId?: string; color?: string }
   ) => Promise<Tag | null>
   deleteTag: (id: string) => Promise<boolean>
+  reorderTags: (updates: { id: string; typeId: string; order: number }[]) => Promise<void>
 
   // Filtering & Virtual Views
   toggleFileTagFilter: (tagId: string) => void
   toggleBookmarkTagFilter: (tagId: string) => void
   setShowBookmarksOnly: (only: boolean) => void
+  setShowUntaggedOnly: (only: boolean) => void
   clearTagFilters: () => void
   clearFiltersSilently: () => void
   setViewingTrash: (viewing: boolean) => void
@@ -162,6 +166,7 @@ interface TagStoreState extends TagDatabaseState {
     tagId: string,
     action: 'add' | 'remove' | 'toggle'
   ) => Promise<'add' | 'remove' | null>
+  clearTagsFromFiles: (files: FileEntry[]) => Promise<boolean>
   applyTagToBookmark: (
     filePath: string,
     bookmarkId: string,
@@ -219,6 +224,7 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
   selectedFileTagIds: new Set<string>(),
   selectedBookmarkTagIds: new Set<string>(),
   showBookmarksOnly: false,
+  showUntaggedOnly: false,
   selectedBookmark: null,
   randomPlayEnabled: false,
   randomRangeBookmarksOnly: false,
@@ -307,7 +313,9 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     const ok = await window.electronAPI.deleteWorkspace(id)
     await get().loadTagDb()
     if (
-      (get().selectedFileTagIds.size > 0 || get().selectedBookmarkTagIds.size > 0) &&
+      (get().selectedFileTagIds.size > 0 ||
+        get().selectedBookmarkTagIds.size > 0 ||
+        get().showUntaggedOnly) &&
       !get().viewingTrash
     ) {
       get().syncExplorerWithTagView()
@@ -320,7 +328,9 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     const ok = await window.electronAPI.setActiveWorkspace(id)
     await get().loadTagDb()
     if (
-      (get().selectedFileTagIds.size > 0 || get().selectedBookmarkTagIds.size > 0) &&
+      (get().selectedFileTagIds.size > 0 ||
+        get().selectedBookmarkTagIds.size > 0 ||
+        get().showUntaggedOnly) &&
       !get().viewingTrash
     ) {
       get().syncExplorerWithTagView()
@@ -335,12 +345,16 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       const res = await window.electronAPI.reindexWorkspace(workspaceId)
       await get().loadTagDb()
       if (
-        (get().selectedFileTagIds.size > 0 || get().selectedBookmarkTagIds.size > 0) &&
+        (get().selectedFileTagIds.size > 0 ||
+          get().selectedBookmarkTagIds.size > 0 ||
+          get().showUntaggedOnly) &&
         !get().viewingTrash
       ) {
         get().syncExplorerWithTagView()
       }
-      get().showToast(`색인 완료: 총 ${res.totalFiles}개 파일 (${res.durationMs}ms)`)
+      const relinkText =
+        res.relinkedCount && res.relinkedCount > 0 ? `, 태그 복구 ${res.relinkedCount}개` : ''
+      get().showToast(`색인 완료: 총 ${res.totalFiles}개 파일${relinkText} (${res.durationMs}ms)`)
       return res
     } catch (err) {
       console.error('Reindex failed:', err)
@@ -396,7 +410,7 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       set({ selectedFileTagIds: nextFileSelected, selectedBookmarkTagIds: nextBmSelected })
       await get().loadTagDb()
       if (!get().viewingTrash && useExplorerStore.getState().viewSource === 'tags') {
-        if (nextFileSelected.size > 0 || nextBmSelected.size > 0) {
+        if (nextFileSelected.size > 0 || nextBmSelected.size > 0 || get().showUntaggedOnly) {
           get().syncExplorerWithTagView()
         } else {
           await useExplorerStore.getState().exitVirtualViewAndReloadFolder()
@@ -404,6 +418,12 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       }
     }
     return ok
+  },
+
+  reorderTagTypes: async (orderedIds: string[]) => {
+    if (typeof window === 'undefined' || !window.electronAPI?.reorderTagTypes) return
+    const updated = await window.electronAPI.reorderTagTypes(orderedIds)
+    set({ tagTypes: updated })
   },
 
   // --- Tags ---
@@ -432,7 +452,7 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       set({ selectedFileTagIds: nextFileSelected, selectedBookmarkTagIds: nextBmSelected })
       await get().loadTagDb()
       if (!get().viewingTrash && useExplorerStore.getState().viewSource === 'tags') {
-        if (nextFileSelected.size > 0 || nextBmSelected.size > 0) {
+        if (nextFileSelected.size > 0 || nextBmSelected.size > 0 || get().showUntaggedOnly) {
           get().syncExplorerWithTagView()
         } else {
           await useExplorerStore.getState().exitVirtualViewAndReloadFolder()
@@ -442,13 +462,22 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     return ok
   },
 
+  reorderTags: async (updates: { id: string; typeId: string; order: number }[]) => {
+    if (typeof window === 'undefined' || !window.electronAPI?.reorderTags) return
+    const updated = await window.electronAPI.reorderTags(updates)
+    set({ tags: updated })
+    if (!get().viewingTrash && useExplorerStore.getState().viewSource === 'tags') {
+      get().syncExplorerWithTagView()
+    }
+  },
+
   // --- Filtering & Virtual Views ---
   toggleFileTagFilter: (tagId: string) => {
     const next = new Set(get().selectedFileTagIds)
     if (next.has(tagId)) next.delete(tagId)
     else next.add(tagId)
 
-    set({ selectedFileTagIds: next, viewingTrash: false })
+    set({ selectedFileTagIds: next, showUntaggedOnly: false, viewingTrash: false })
     if (next.size > 0 || get().selectedBookmarkTagIds.size > 0) {
       get().syncExplorerWithTagView()
     } else {
@@ -461,7 +490,7 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     if (next.has(tagId)) next.delete(tagId)
     else next.add(tagId)
 
-    set({ selectedBookmarkTagIds: next, viewingTrash: false })
+    set({ selectedBookmarkTagIds: next, showUntaggedOnly: false, viewingTrash: false })
     if (next.size > 0 || get().selectedFileTagIds.size > 0) {
       get().syncExplorerWithTagView()
     } else {
@@ -470,13 +499,37 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
   },
 
   setShowBookmarksOnly: (only: boolean) => {
-    set({ showBookmarksOnly: only })
+    set({
+      showBookmarksOnly: only,
+      ...(only ? { showUntaggedOnly: false } : {})
+    })
+  },
+
+  setShowUntaggedOnly: (only: boolean) => {
+    if (only) {
+      set({
+        showUntaggedOnly: true,
+        showBookmarksOnly: false,
+        selectedFileTagIds: new Set(),
+        selectedBookmarkTagIds: new Set(),
+        viewingTrash: false
+      })
+      get().syncExplorerWithTagView()
+    } else {
+      set({ showUntaggedOnly: false })
+      if (get().selectedFileTagIds.size > 0 || get().selectedBookmarkTagIds.size > 0) {
+        get().syncExplorerWithTagView()
+      } else {
+        useExplorerStore.getState().exitVirtualViewAndReloadFolder()
+      }
+    }
   },
 
   clearTagFilters: () => {
     set({
       selectedFileTagIds: new Set(),
       selectedBookmarkTagIds: new Set(),
+      showUntaggedOnly: false,
       viewingTrash: false
     })
     useExplorerStore.getState().exitVirtualViewAndReloadFolder()
@@ -486,11 +539,13 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     if (
       get().selectedFileTagIds.size > 0 ||
       get().selectedBookmarkTagIds.size > 0 ||
+      get().showUntaggedOnly ||
       get().viewingTrash
     ) {
       set({
         selectedFileTagIds: new Set(),
         selectedBookmarkTagIds: new Set(),
+        showUntaggedOnly: false,
         viewingTrash: false
       })
     }
@@ -511,7 +566,11 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       useExplorerStore.getState().setVirtualFileList(trashFiles, 'trash')
     } else {
       set({ viewingTrash: false })
-      if (get().selectedFileTagIds.size > 0 || get().selectedBookmarkTagIds.size > 0) {
+      if (
+        get().selectedFileTagIds.size > 0 ||
+        get().selectedBookmarkTagIds.size > 0 ||
+        get().showUntaggedOnly
+      ) {
         get().syncExplorerWithTagView()
       } else {
         useExplorerStore.getState().exitVirtualViewAndReloadFolder()
@@ -560,7 +619,22 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
   },
 
   computeFilteredFiles: () => {
-    const { selectedFileTagIds, selectedBookmarkTagIds, tags, fileTags, bookmarks } = get()
+    const {
+      selectedFileTagIds,
+      selectedBookmarkTagIds,
+      showUntaggedOnly,
+      tags,
+      fileTags,
+      bookmarks
+    } = get()
+    if (showUntaggedOnly) {
+      const pool = get().getActiveFilePool()
+      return pool.filter((file) => {
+        if (file.isDirectory) return false
+        const key = normalizePathKey(file.path)
+        return (fileTags[key] || []).length === 0
+      })
+    }
     if (selectedFileTagIds.size === 0 && selectedBookmarkTagIds.size === 0) return []
 
     const pool = get().getActiveFilePool()
@@ -587,7 +661,7 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
   },
 
   syncExplorerWithTagView: (preserveSelectionPath?: string) => {
-    const { viewingTrash, selectedFileTagIds, selectedBookmarkTagIds } = get()
+    const { viewingTrash, selectedFileTagIds, selectedBookmarkTagIds, showUntaggedOnly } = get()
     if (viewingTrash) {
       const trashFiles: FileEntry[] = get().tempTrash.map((item) => ({
         name: item.name,
@@ -601,7 +675,7 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       useExplorerStore.getState().setVirtualFileList(trashFiles, 'trash', preserveSelectionPath)
       return
     }
-    if (selectedFileTagIds.size > 0 || selectedBookmarkTagIds.size > 0) {
+    if (selectedFileTagIds.size > 0 || selectedBookmarkTagIds.size > 0 || showUntaggedOnly) {
       const matched = get().computeFilteredFiles()
       useExplorerStore.getState().setVirtualFileList(matched, 'tags', preserveSelectionPath)
     }
@@ -709,6 +783,20 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
       return res.actionPerformed
     }
     return null
+  },
+
+  clearTagsFromFiles: async (files: FileEntry[]) => {
+    if (files.length === 0) return false
+    if (typeof window !== 'undefined' && window.electronAPI?.clearTagsFromFiles) {
+      await window.electronAPI.clearTagsFromFiles(files)
+      await get().loadTagDb()
+      if (useExplorerStore.getState().viewSource === 'tags') {
+        const currentSelected = useExplorerStore.getState().selectedFile?.path
+        get().syncExplorerWithTagView(currentSelected)
+      }
+      return true
+    }
+    return false
   },
 
   applyTagToBookmark: async (

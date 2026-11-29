@@ -221,24 +221,30 @@ export class FsService {
 
   /**
    * List files and folders with FileEntry metadata.
-   * Supports sorting by isDirectory, name, mtime, size.
+   * Supports sorting by isDirectory, name, mtime, size and throttled progress callbacks.
    */
   public async getFolderContents(
     dirPath: string,
     sortBy: 'isDirectory' | 'name' | 'mtime' | 'size' = 'name',
-    sortOrder: 'asc' | 'desc' = 'asc'
+    sortOrder: 'asc' | 'desc' = 'asc',
+    onProgress?: (loaded: number, total: number, percent: number) => void
   ): Promise<FileEntry[]> {
     try {
       const dirents = await fs.promises.readdir(dirPath, { withFileTypes: true })
-      const entries: FileEntry[] = []
-
-      for (const dirent of dirents) {
-        // Skip system folders starting with $ or specific hidden files
+      const visibleDirents = dirents.filter((dirent) => {
         const nameLower = dirent.name.toLowerCase()
-        if (dirent.name.startsWith('$') || EXCLUDED_FOLDERS.has(nameLower)) {
-          continue
-        }
+        return !dirent.name.startsWith('$') && !EXCLUDED_FOLDERS.has(nameLower)
+      })
+      const total = visibleDirents.length
+      const entries: FileEntry[] = []
+      let lastEmitTime = 0
 
+      if (onProgress) {
+        onProgress(0, total, total === 0 ? 100 : 0)
+      }
+
+      for (let i = 0; i < total; i++) {
+        const dirent = visibleDirents[i]
         const fullPath = path.join(dirPath, dirent.name)
         const isDir = dirent.isDirectory()
         let size = 0
@@ -264,6 +270,15 @@ export class FsService {
           extension: ext,
           type
         })
+
+        if (onProgress) {
+          const loaded = i + 1
+          const now = Date.now()
+          if (loaded === total || i % 25 === 0 || now - lastEmitTime >= 50) {
+            lastEmitTime = now
+            onProgress(loaded, total, Math.min(100, Math.round((loaded / total) * 100)))
+          }
+        }
       }
 
       // Sorting

@@ -1,5 +1,12 @@
 import { create } from 'zustand'
-import { FileEntry, TargetFolderSlot, ExplorerTab, ConflictResolution, PresetConfig } from '../types'
+import {
+  FileEntry,
+  TargetFolderSlot,
+  ExplorerTab,
+  ConflictResolution,
+  PresetConfig,
+  FolderLoadProgress
+} from '../types'
 import { useUndoStore } from './useUndoStore'
 import { useSettingsStore } from './useSettingsStore'
 import { normalizePathKey } from '../utils/pathKey'
@@ -63,6 +70,8 @@ interface ExplorerState {
   selectedFilePaths: Set<string>
   gridColumns: number
   isLoadingFiles: boolean
+  loadProgress: FolderLoadProgress | null
+  setLoadProgress: (progress: FolderLoadProgress | null) => void
   sortColumn: SortColumn
   sortDirection: SortDirection
 
@@ -195,6 +204,8 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
   selectedFilePaths: new Set<string>(),
   gridColumns: 1,
   isLoadingFiles: false,
+  loadProgress: null,
+  setLoadProgress: (progress) => set({ loadProgress: progress }),
   sortColumn: 'name',
   sortDirection: 'asc',
 
@@ -434,7 +445,11 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
 
   // --- Directory & File Listing ---
   loadDirectory: async (dirPath: string) => {
-    set({ isLoadingFiles: true, viewSource: 'folder' })
+    set({
+      isLoadingFiles: true,
+      loadProgress: { folderPath: dirPath, loaded: 0, total: 0, percent: 0 },
+      viewSource: 'folder'
+    })
     try {
       let entries: FileEntry[] = []
       if (typeof window !== 'undefined' && window.electronAPI?.readDirectory) {
@@ -490,7 +505,8 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
         selectedFileIndex: newIndex,
         selectedFile: firstItem,
         selectedFilePaths: firstItem ? new Set([firstItem.path]) : new Set(),
-        isLoadingFiles: false
+        isLoadingFiles: false,
+        loadProgress: null
       })
     } catch (err) {
       console.error('Failed to load directory:', err)
@@ -500,7 +516,8 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
         selectedFileIndex: -1,
         selectedFile: null,
         selectedFilePaths: new Set(),
-        isLoadingFiles: false
+        isLoadingFiles: false,
+        loadProgress: null
       })
     }
   },

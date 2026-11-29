@@ -11,7 +11,8 @@ import {
   RotateCcw,
   BookmarkCheck,
   Filter,
-  Star
+  Star,
+  GripVertical
 } from 'lucide-react'
 import { useTagStore } from '../store/useTagStore'
 import { useSettingsStore } from '../store/useSettingsStore'
@@ -40,21 +41,25 @@ export const TagPanel: React.FC = () => {
     selectedFileTagIds,
     selectedBookmarkTagIds,
     showBookmarksOnly,
+    showUntaggedOnly,
     viewingTrash,
     isIndexing,
     tempTrash,
     toggleFileTagFilter,
     toggleBookmarkTagFilter,
     setShowBookmarksOnly,
+    setShowUntaggedOnly,
     clearTagFilters,
     setViewingTrash,
     syncExplorerWithTagView,
     createTagType,
     updateTagType,
     deleteTagType,
+    reorderTagTypes,
     createTag,
     updateTag,
     deleteTag,
+    reorderTags,
     applyTagToFiles,
     reindexActiveWorkspace,
     getFileTagCounts,
@@ -82,6 +87,10 @@ export const TagPanel: React.FC = () => {
   const [editTagName, setEditTagName] = useState('')
 
   const [dragOverTagId, setDragOverTagId] = useState<string | null>(null)
+  const [draggingTypeId, setDraggingTypeId] = useState<string | null>(null)
+  const [dragOverTypeId, setDragOverTypeId] = useState<string | null>(null)
+  const [draggingTagId, setDraggingTagId] = useState<string | null>(null)
+  const [dragOverReorderTagId, setDragOverReorderTagId] = useState<string | null>(null)
   const [trashDragOver, setTrashDragOver] = useState(false)
   const [trashContextMenu, setTrashContextMenu] = useState<{ x: number; y: number } | null>(null)
 
@@ -187,10 +196,103 @@ export const TagPanel: React.FC = () => {
     e.preventDefault()
     e.stopPropagation()
     setDragOverTagId(null)
-    const items = parseDraggedFiles(e)
-    if (items.length > 0) {
-      await applyTagToFiles(items, tagId, 'add')
-      showToast(`${items.length}개 파일에 '${tagName}' 태그를 적용했습니다.`)
+    setDragOverReorderTagId(null)
+
+    const isFilePayload = e.dataTransfer.types.includes('application/json')
+    if (isFilePayload) {
+      const items = parseDraggedFiles(e)
+      if (items.length > 0) {
+        await applyTagToFiles(items, tagId, 'add')
+        showToast(`${items.length}개 파일에 '${tagName}' 태그를 적용했습니다.`)
+      }
+      return
+    }
+
+    const sourceTagId = e.dataTransfer.getData('application/x-fmo-tag-reorder') || draggingTagId
+    if (sourceTagId && sourceTagId !== tagId) {
+      await handleReorderTagRelativeTo(sourceTagId, tagId)
+    }
+    setDraggingTagId(null)
+  }
+
+  const handleReorderTagRelativeTo = async (sourceTagId: string, targetTagId: string) => {
+    const sourceTag = tags.find((t) => t.id === sourceTagId)
+    const targetTag = tags.find((t) => t.id === targetTagId)
+    if (!sourceTag || !targetTag) return
+
+    const targetTypeId = targetTag.typeId
+    const targetList = tags
+      .filter((t) => t.typeId === targetTypeId && t.id !== sourceTagId)
+      .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
+
+    const targetIdx = targetList.findIndex((t) => t.id === targetTagId)
+    const insertIdx = targetIdx >= 0 ? targetIdx : targetList.length
+    targetList.splice(insertIdx, 0, { ...sourceTag, typeId: targetTypeId })
+
+    const updates: { id: string; typeId: string; order: number }[] = targetList.map((t, idx) => ({
+      id: t.id,
+      typeId: targetTypeId,
+      order: idx
+    }))
+
+    if (sourceTag.typeId !== targetTypeId) {
+      const sourceList = tags
+        .filter((t) => t.typeId === sourceTag.typeId && t.id !== sourceTagId)
+        .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
+      sourceList.forEach((t, idx) => {
+        updates.push({ id: t.id, typeId: sourceTag.typeId, order: idx })
+      })
+    }
+
+    await reorderTags(updates)
+  }
+
+  const handleMoveTagToTypeEnd = async (sourceTagId: string, targetTypeId: string) => {
+    const sourceTag = tags.find((t) => t.id === sourceTagId)
+    if (!sourceTag) return
+
+    const targetList = tags
+      .filter((t) => t.typeId === targetTypeId && t.id !== sourceTagId)
+      .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
+    targetList.push({ ...sourceTag, typeId: targetTypeId })
+
+    const updates: { id: string; typeId: string; order: number }[] = targetList.map((t, idx) => ({
+      id: t.id,
+      typeId: targetTypeId,
+      order: idx
+    }))
+
+    if (sourceTag.typeId !== targetTypeId) {
+      const sourceList = tags
+        .filter((t) => t.typeId === sourceTag.typeId && t.id !== sourceTagId)
+        .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
+      sourceList.forEach((t, idx) => {
+        updates.push({ id: t.id, typeId: sourceTag.typeId, order: idx })
+      })
+    }
+
+    await reorderTags(updates)
+  }
+
+  const handleDropOnTagType = async (e: React.DragEvent, targetTypeId: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDragOverTypeId(null)
+
+    const srcTypeId = e.dataTransfer.getData('application/x-fmo-tag-type') || draggingTypeId
+    if (srcTypeId && srcTypeId !== targetTypeId) {
+      const ordered = sortedTypes.map((t) => t.id).filter((id) => id !== srcTypeId)
+      const targetIdx = ordered.indexOf(targetTypeId)
+      ordered.splice(targetIdx >= 0 ? targetIdx : ordered.length, 0, srcTypeId)
+      await reorderTagTypes(ordered)
+      setDraggingTypeId(null)
+      return
+    }
+
+    const srcTagId = e.dataTransfer.getData('application/x-fmo-tag-reorder') || draggingTagId
+    if (srcTagId) {
+      await handleMoveTagToTypeEnd(srcTagId, targetTypeId)
+      setDraggingTagId(null)
     }
   }
 
@@ -321,6 +423,20 @@ export const TagPanel: React.FC = () => {
           <span className="truncate">북마크만 보기</span>
         </label>
 
+        <label
+          className="flex items-center gap-2 cursor-pointer text-zinc-300 hover:text-white select-none"
+          title="체크 시 태그가 적용되지 않은 파일만 탐색기에 표시합니다"
+        >
+          <input
+            type="checkbox"
+            checked={showUntaggedOnly}
+            onChange={(e) => setShowUntaggedOnly(e.target.checked)}
+            className="rounded bg-zinc-900 border-zinc-700 text-emerald-500 focus:ring-0 cursor-pointer"
+          />
+          <TagIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="truncate">미태그 파일만 보기</span>
+        </label>
+
         <div className="flex items-center justify-between gap-1 pt-0.5">
           <button
             type="button"
@@ -376,15 +492,54 @@ export const TagPanel: React.FC = () => {
             </div>
 
             {sortedTypes.map((tagType) => {
-              const typeTags = tags.filter((t) => t.typeId === tagType.id)
+              const typeTags = tags
+                .filter((t) => t.typeId === tagType.id)
+                .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
               const isCollapsed = collapsedTypes.has(tagType.id)
+              const isTypeDragOver = dragOverTypeId === tagType.id
 
               return (
                 <div
                   key={tagType.id}
-                  className="rounded-lg border border-zinc-800/80 bg-zinc-900/30 overflow-hidden"
+                  onDragOver={(e) => {
+                    if (
+                      draggingTypeId ||
+                      draggingTagId ||
+                      e.dataTransfer.types.includes('application/x-fmo-tag-type') ||
+                      e.dataTransfer.types.includes('application/x-fmo-tag-reorder')
+                    ) {
+                      e.preventDefault()
+                      e.dataTransfer.dropEffect = 'move'
+                      setDragOverTypeId(tagType.id)
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverTypeId === tagType.id) setDragOverTypeId(null)
+                  }}
+                  onDrop={(e) => handleDropOnTagType(e, tagType.id)}
+                  className={`rounded-lg border overflow-hidden transition ${
+                    isTypeDragOver
+                      ? 'border-blue-400 bg-blue-950/20 ring-1 ring-blue-400/50'
+                      : 'border-zinc-800/80 bg-zinc-900/30'
+                  }`}
                 >
-                  <div className="group flex items-center justify-between px-2 py-1.5 bg-zinc-900/60 hover:bg-zinc-900 transition">
+                  <div
+                    draggable={editingTypeId !== tagType.id}
+                    onDragStart={(e) => {
+                      e.stopPropagation()
+                      e.dataTransfer.setData('application/x-fmo-tag-type', tagType.id)
+                      e.dataTransfer.effectAllowed = 'move'
+                      setDraggingTypeId(tagType.id)
+                    }}
+                    onDragEnd={() => {
+                      setDraggingTypeId(null)
+                      setDragOverTypeId(null)
+                    }}
+                    className="group flex items-center justify-between px-2 py-1.5 bg-zinc-900/60 hover:bg-zinc-900 transition"
+                  >
+                    <span title="드래그하여 태그 타입 순서 변경" className="shrink-0 mr-1 flex items-center">
+                      <GripVertical className="w-3 h-3 text-zinc-600 hover:text-zinc-300 cursor-grab" />
+                    </span>
                     <button
                       type="button"
                       onClick={() => toggleTypeCollapse(tagType.id)}
@@ -494,17 +649,26 @@ export const TagPanel: React.FC = () => {
                           const count = fileTagCounts[tag.id] || 0
                           const color = tag.color || tagType.color
                           const isDragTarget = dragOverTagId === tag.id
+                          const isReorderTarget = dragOverReorderTagId === tag.id
 
                           return (
                             <div
                               key={tag.id}
-                              draggable
+                              draggable={editingTagId !== tag.id}
                               onDragStart={(e) => {
+                                e.stopPropagation()
                                 e.dataTransfer.setData(
                                   'application/x-fmo-tag',
                                   JSON.stringify({ tagId: tag.id })
                                 )
-                                e.dataTransfer.effectAllowed = 'copy'
+                                e.dataTransfer.setData('application/x-fmo-tag-reorder', tag.id)
+                                e.dataTransfer.effectAllowed = 'copyMove'
+                                setDraggingTagId(tag.id)
+                              }}
+                              onDragEnd={() => {
+                                setDraggingTagId(null)
+                                setDragOverReorderTagId(null)
+                                setDragOverTypeId(null)
                               }}
                               onDragOver={(e) => {
                                 if (e.dataTransfer.types.includes('application/json')) {
@@ -512,27 +676,39 @@ export const TagPanel: React.FC = () => {
                                   e.stopPropagation()
                                   e.dataTransfer.dropEffect = 'copy'
                                   setDragOverTagId(tag.id)
+                                } else if (
+                                  draggingTagId ||
+                                  e.dataTransfer.types.includes('application/x-fmo-tag-reorder')
+                                ) {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  e.dataTransfer.dropEffect = 'move'
+                                  setDragOverReorderTagId(tag.id)
                                 }
                               }}
                               onDragLeave={() => {
                                 if (dragOverTagId === tag.id) setDragOverTagId(null)
+                                if (dragOverReorderTagId === tag.id) setDragOverReorderTagId(null)
                               }}
                               onDrop={(e) => handleDropFilesOnTag(e, tag.id, tag.name)}
                               className={`group flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-md text-xs transition cursor-pointer ${
                                 isDragTarget
                                   ? 'bg-emerald-600/30 text-emerald-100 border border-emerald-400 ring-1 ring-emerald-400/50'
-                                  : isChecked
-                                    ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
-                                    : 'hover:bg-zinc-800/60 text-zinc-300 border border-transparent'
+                                  : isReorderTarget
+                                    ? 'bg-amber-600/20 text-amber-100 border-t-2 border-t-amber-400 border border-amber-500/40'
+                                    : isChecked
+                                      ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                      : 'hover:bg-zinc-800/60 text-zinc-300 border border-transparent'
                               }`}
                               onClick={() => {
                                 if (editingTagId !== tag.id) {
                                   toggleFileTagFilter(tag.id)
                                 }
                               }}
-                              title="체크하여 파일 필터링 / 파일 드래그하여 태그 입히기 / 태그 슬롯으로 드래그"
+                              title="체크하여 필터링 / 드래그하여 순서 및 타입 이동 / 파일 드롭하여 태그 적용"
                             >
                               <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <GripVertical className="w-3 h-3 text-zinc-600 opacity-0 group-hover:opacity-100 cursor-grab shrink-0" />
                                 <input
                                   type="checkbox"
                                   checked={isChecked}

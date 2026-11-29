@@ -61,6 +61,7 @@ export type Tag = {
   name: string
   typeId: string
   color?: string
+  order?: number
   createdAt: number
 }
 
@@ -98,8 +99,23 @@ export type IndexResult = {
   totalFiles: number
   addedCount: number
   removedCount: number
+  relinkedCount?: number
   durationMs: number
   indexedAt: number
+}
+
+export type FolderLoadProgress = {
+  folderPath: string
+  loaded: number
+  total: number
+  percent: number
+}
+
+export type FingerprintMetadata = {
+  fingerprint: string
+  size: number
+  lastPath: string
+  updatedAt: number
 }
 
 export type EmptyTrashResult = {
@@ -120,6 +136,8 @@ export type TagDatabaseState = {
   tempTrash: TempTrashItem[]
   indexedFiles: Record<string, IndexedFileEntry[]>
   customThumbnails: Record<string, CustomThumbnailEntry>
+  fileFingerprints?: Record<string, string>
+  fingerprintMetadata?: Record<string, FingerprintMetadata>
 }
 
 export type Settings = {
@@ -220,6 +238,32 @@ export type FileOperationResult = {
   error?: string
   skipped?: boolean
   conflict?: boolean
+}
+
+export type VideoDecodeMode = 'hw-direct' | 'sw-ffmpeg'
+
+export type ColorStandard = 'bt709' | 'bt601' | 'srgb'
+
+export type VideoProbeInfo = {
+  filePath: string
+  codecName: string
+  pixelFormat: string
+  colorSpace: string
+  colorPrimaries: string
+  colorTransfer: string
+  colorRange: string
+  width: number
+  height: number
+  fps: number
+  durationSec: number
+  hasAudio: boolean
+  audioCodec?: string
+  recommendedMode: VideoDecodeMode
+  reason: string
+  targetColorStandard: ColorStandard
+  needsColorCorrection: boolean
+  needsTimestampRepair: boolean
+  streamUrl?: string
 }
 
 export type ExplorerTab = {

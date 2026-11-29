@@ -14,6 +14,8 @@ files:
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 asarUnpack:
   - resources/**
+  - node_modules/ffmpeg-static/**
+  - node_modules/ffprobe-static/**
 win:
   executableName: fast-media-organizer
 nsis:

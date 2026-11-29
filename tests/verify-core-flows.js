@@ -9,6 +9,8 @@
  */
 
 const fs = require('fs')
+const http = require('http')
+const { execFileSync } = require('child_process')
 const path = require('path')
 const os = require('os')
 const assert = require('assert')
@@ -43,6 +45,7 @@ fs.mkdirSync(TEST_TARGET_DIR, { recursive: true })
 
 // IPC mock registry
 const ipcHandlers = new Map()
+const emittedIpcEvents = []
 const ipcMainMock = {
   handle: (channel, handler) => {
     ipcHandlers.set(channel, handler)
@@ -52,7 +55,15 @@ const ipcRendererMock = {
   invoke: async (channel, ...args) => {
     const handler = ipcHandlers.get(channel)
     if (!handler) throw new Error(`No IPC handler registered for '${channel}'`)
-    return await handler({ sender: {} }, ...args)
+    return await handler(
+      {
+        sender: {
+          isDestroyed: () => false,
+          send: (ch, payload) => emittedIpcEvents.push({ ch, payload })
+        }
+      },
+      ...args
+    )
   }
 }
 
@@ -94,6 +105,7 @@ const { storeService, ConfigStore, DEFAULT_SETTINGS } = require('../src/main/sto
 const { tagDbService, TagDbService, normalizePathKey } = require('../src/main/tag-db.ts')
 const { fsService, FsService, generateNonConflictingPath } = require('../src/main/fs-service.ts')
 const { filePathToMediaUrl, mediaUrlToFilePath, MEDIA_SCHEME } = require('../src/main/protocol.ts')
+const { classifyVideoProbe, videoPipelineService } = require('../src/main/video-pipeline.ts')
 const { registerIpcHandlers } = require('../src/main/ipc-handlers.ts')
 
 // Point store service to isolated test configuration
@@ -960,6 +972,349 @@ async function runAllTests() {
     assert.strictEqual(s.hotkeys.seekBackX, 'J')
     assert.strictEqual(s.hotkeys.seekForwardX, 'L')
     assert.strictEqual(s.hotkeys.setThumbnail, 'Ctrl+T')
+  })
+
+  await test('5.12 Bulk clearTagsFromFiles removes tags for selected files only', async () => {
+    const f1 = path.join(TEST_SOURCE_DIR, 'clear-tags-1.mp4')
+    const f2 = path.join(TEST_SOURCE_DIR, 'clear-tags-2.mp4')
+    const fKeep = path.join(TEST_SOURCE_DIR, 'clear-tags-keep.mp4')
+    createDummyFile(f1, 'clear-content-1')
+    createDummyFile(f2, 'clear-content-2')
+    createDummyFile(fKeep, 'clear-content-keep')
+
+    const tt = tagDbService.createTagType('ClearType', '#3b82f6')
+    const t1 = tagDbService.createTag('ClearT1', tt.id)
+    const t2 = tagDbService.createTag('ClearT2', tt.id)
+
+    const mkEntry = (p, name, sz) => ({
+      name,
+      path: p,
+      isDirectory: false,
+      size: sz,
+      mtime: Date.now(),
+      extension: 'mp4',
+      type: 'video'
+    })
+    const e1 = mkEntry(f1, 'clear-tags-1.mp4', 15)
+    const e2 = mkEntry(f2, 'clear-tags-2.mp4', 15)
+    const eKeep = mkEntry(fKeep, 'clear-tags-keep.mp4', 18)
+
+    await ipcRendererMock.invoke('tag:applyToFiles', [e1, e2, eKeep], t1.id, 'add')
+    await ipcRendererMock.invoke('tag:applyToFiles', [e1], t2.id, 'add')
+    assert.strictEqual(tagDbService.getState().fileTags[normalizePathKey(f1)].length, 2)
+    assert.strictEqual(tagDbService.getState().fileTags[normalizePathKey(f2)].length, 1)
+
+    const cleared = await ipcRendererMock.invoke('tag:clearFromFiles', [e1, e2])
+    assert.strictEqual(cleared.length, 2)
+    assert.strictEqual(tagDbService.getState().fileTags[normalizePathKey(f1)], undefined)
+    assert.strictEqual(tagDbService.getState().fileTags[normalizePathKey(f2)], undefined)
+    assert.deepStrictEqual(tagDbService.getState().fileTags[normalizePathKey(fKeep)], [t1.id])
+  })
+
+  await test('5.13 TagType & Tag drag-order reordering persists (including cross-type move)', async () => {
+    const typeA = await ipcRendererMock.invoke('tagType:create', 'OrderA', '#10b981')
+    const typeB = await ipcRendererMock.invoke('tagType:create', 'OrderB', '#f59e0b')
+    const tag1 = await ipcRendererMock.invoke('tag:create', 'TagOne', typeA.id)
+    const tag2 = await ipcRendererMock.invoke('tag:create', 'TagTwo', typeA.id)
+    const tag3 = await ipcRendererMock.invoke('tag:create', 'TagThree', typeB.id)
+
+    // Reorder tagTypes so OrderB comes first, OrderA second
+    const currentTypes = tagDbService.getState().tagTypes
+    const reorderedIds = [
+      typeB.id,
+      typeA.id,
+      ...currentTypes.filter((t) => t.id !== typeA.id && t.id !== typeB.id).map((t) => t.id)
+    ]
+    const updatedTypes = await ipcRendererMock.invoke('tagType:reorder', reorderedIds)
+    assert.strictEqual(updatedTypes[0].id, typeB.id)
+    assert.strictEqual(updatedTypes[0].order, 0)
+    assert.strictEqual(updatedTypes[1].id, typeA.id)
+    assert.strictEqual(updatedTypes[1].order, 1)
+
+    // Move TagOne across into OrderB ahead of TagThree
+    const updatedTags = await ipcRendererMock.invoke('tag:reorder', [
+      { id: tag1.id, typeId: typeB.id, order: 0 },
+      { id: tag3.id, typeId: typeB.id, order: 1 },
+      { id: tag2.id, typeId: typeA.id, order: 0 }
+    ])
+    const moved = updatedTags.find((t) => t.id === tag1.id)
+    assert.ok(moved && moved.typeId === typeB.id && moved.order === 0)
+
+    // Reload from disk to confirm persistence
+    const fresh = new TagDbService()
+    fresh.setDbPath(TEST_V2_DB_PATH)
+    const state = fresh.getState()
+    assert.strictEqual(state.tagTypes.find((t) => t.id === typeB.id).order, 0)
+    assert.strictEqual(state.tags.find((t) => t.id === tag1.id).typeId, typeB.id)
+  })
+
+  await test('5.14 Content fingerprint auto-relinks tags & bookmarks after move+rename (and skips 0-byte/copies)', async () => {
+    const relinkRoot = path.join(TEST_ROOT, 'relink-ws')
+    const dirOld = path.join(relinkRoot, 'before')
+    const dirNew = path.join(relinkRoot, 'after-sub')
+    fs.mkdirSync(dirOld, { recursive: true })
+    fs.mkdirSync(dirNew, { recursive: true })
+
+    const origPath = path.join(dirOld, 'original-name.mp4')
+    const movedPath = path.join(dirNew, 'completely-renamed-clip.mp4')
+    const payload = Buffer.alloc(150 * 1024, 0x41)
+    payload.write('MID-SIG', 70 * 1024)
+    payload.write('TAIL-SIG', 149 * 1024)
+    fs.writeFileSync(origPath, payload)
+
+    // Also test a 0-byte file and a duplicated copy whose original still exists
+    const zeroPath = path.join(dirOld, 'empty.mp4')
+    const zeroMoved = path.join(dirNew, 'empty-moved.mp4')
+    fs.writeFileSync(zeroPath, Buffer.alloc(0))
+
+    const dupOrig = path.join(dirOld, 'dup-orig.mp4')
+    const dupCopy = path.join(dirNew, 'dup-copy.mp4')
+    const dupBuf = Buffer.from('duplicate-file-payload-12345')
+    fs.writeFileSync(dupOrig, dupBuf)
+    fs.writeFileSync(dupCopy, dupBuf)
+
+    const tt = tagDbService.createTagType('RelinkType', '#06b6d4')
+    const relinkTag = tagDbService.createTag('RelinkTag', tt.id)
+
+    tagDbService.applyTagToFiles(
+      [
+        {
+          name: 'original-name.mp4',
+          path: origPath,
+          isDirectory: false,
+          size: payload.length,
+          mtime: Date.now(),
+          extension: 'mp4',
+          type: 'video'
+        },
+        {
+          name: 'empty.mp4',
+          path: zeroPath,
+          isDirectory: false,
+          size: 0,
+          mtime: Date.now(),
+          extension: 'mp4',
+          type: 'video'
+        },
+        {
+          name: 'dup-orig.mp4',
+          path: dupOrig,
+          isDirectory: false,
+          size: dupBuf.length,
+          mtime: Date.now(),
+          extension: 'mp4',
+          type: 'video'
+        }
+      ],
+      relinkTag.id,
+      'add'
+    )
+    tagDbService.addBookmark(origPath, { startTime: 12.5, label: 'KeepMe' })
+
+    // Move & rename original-name.mp4 -> after-sub/completely-renamed-clip.mp4
+    fs.renameSync(origPath, movedPath)
+    fs.renameSync(zeroPath, zeroMoved)
+
+    // Reading target folder via IPC emits fs:loadProgress & db:relinked and re-links movedPath
+    emittedIpcEvents.length = 0
+    const entries = await ipcRendererMock.invoke('fs:readDirectory', dirNew)
+    assert.ok(entries.some((e) => e.path === movedPath))
+    assert.ok(
+      emittedIpcEvents.some((ev) => ev.ch === 'fs:loadProgress' && ev.payload.percent === 100),
+      'fs:loadProgress must report 100%'
+    )
+    const relinkEvent = emittedIpcEvents.find((ev) => ev.ch === 'db:relinked')
+    assert.ok(relinkEvent && relinkEvent.payload.relinkedCount === 1, 'Expected 1 relinked file')
+
+    const post = tagDbService.getState()
+    assert.strictEqual(post.fileTags[normalizePathKey(origPath)], undefined, 'Old key removed')
+    assert.deepStrictEqual(post.fileTags[normalizePathKey(movedPath)], [relinkTag.id])
+    assert.strictEqual(post.bookmarks[normalizePathKey(origPath)], undefined)
+    assert.strictEqual(post.bookmarks[normalizePathKey(movedPath)][0].startTime, 12.5)
+    assert.strictEqual(
+      post.fileTags[normalizePathKey(zeroMoved)],
+      undefined,
+      '0-byte file must not be relinked'
+    )
+    assert.deepStrictEqual(
+      post.fileTags[normalizePathKey(dupOrig)],
+      [relinkTag.id],
+      'Still-existing original copy must retain its tags'
+    )
+    assert.strictEqual(
+      post.fileTags[normalizePathKey(dupCopy)],
+      undefined,
+      'Copy alongside existing original must not steal tags'
+    )
+  })
+
+  await test('5.15 classifyVideoProbe accurately classifies all 3 video cases', () => {
+    // Case 1: Special colorspace H.264 (gbr, primaries/transfer reserved, 720p)
+    const c1 = classifyVideoProbe({
+      codecName: 'h264',
+      pixelFormat: 'gbrp',
+      colorSpace: 'gbr',
+      colorPrimaries: 'reserved',
+      colorTransfer: 'reserved',
+      width: 1280,
+      height: 720,
+      fps: 30,
+      durationSec: 12,
+      hasAudio: true
+    })
+    assert.strictEqual(c1.recommendedMode, 'sw-ffmpeg')
+    assert.strictEqual(c1.needsColorCorrection, true)
+    assert.strictEqual(c1.targetColorStandard, 'bt709')
+
+    // Case 2: Standard H.264 1080p NV12 -> keep GPU HW direct decoding
+    const c2 = classifyVideoProbe({
+      codecName: 'h264',
+      pixelFormat: 'nv12',
+      colorSpace: 'bt709',
+      colorPrimaries: 'bt709',
+      colorTransfer: 'bt709',
+      width: 1920,
+      height: 1080,
+      fps: 29.97,
+      durationSec: 20,
+      hasAudio: true
+    })
+    assert.strictEqual(c2.recommendedMode, 'hw-direct')
+    assert.strictEqual(c2.needsColorCorrection, false)
+    assert.strictEqual(c2.targetColorStandard, 'bt709')
+
+    // Case 3: Legacy MPEG-4 Part 2 (mp4v/mpeg4, yuv420p, 1080p) -> SW FFmpeg + timestamp repair
+    const c3 = classifyVideoProbe({
+      codecName: 'mpeg4',
+      pixelFormat: 'yuv420p',
+      colorSpace: 'unknown',
+      colorPrimaries: 'unknown',
+      colorTransfer: 'unknown',
+      width: 1920,
+      height: 1080,
+      fps: 24,
+      durationSec: 15,
+      hasAudio: false
+    })
+    assert.strictEqual(c3.recommendedMode, 'sw-ffmpeg')
+    assert.strictEqual(c3.needsTimestampRepair, true)
+    assert.strictEqual(c3.targetColorStandard, 'bt709')
+
+    // SD unassigned colorspace defaults to BT.601
+    const cSd = classifyVideoProbe({
+      codecName: 'h264',
+      pixelFormat: 'yuv420p',
+      colorSpace: 'reserved',
+      colorPrimaries: 'reserved',
+      colorTransfer: 'reserved',
+      width: 640,
+      height: 480,
+      fps: 30
+    })
+    assert.strictEqual(cSd.recommendedMode, 'hw-direct')
+    assert.strictEqual(cSd.needsColorCorrection, true)
+    assert.strictEqual(cSd.targetColorStandard, 'bt601')
+  })
+
+  await test('5.16 Live ffmpeg-static/ffprobe-static probe & HTTP /stream fMP4 integration', async () => {
+    const ffmpegExe = videoPipelineService.getFfmpegPath()
+    const ffprobeExe = videoPipelineService.getFfprobePath()
+    assert.ok(ffmpegExe && fs.existsSync(ffmpegExe), 'ffmpeg-static binary must exist')
+    assert.ok(ffprobeExe && fs.existsSync(ffprobeExe), 'ffprobe-static binary must exist')
+
+    const vidDir = path.join(TEST_ROOT, 'video-samples')
+    fs.mkdirSync(vidDir, { recursive: true })
+    const gbrClip = path.join(vidDir, 'case1-gbr.mp4')
+    const mp4vClip = path.join(vidDir, 'case3-mp4v.mp4')
+
+    // Generate tiny 0.4s synthetic Case 1 (GBR H.264) & Case 3 (MPEG-4 Part 2) clips
+    execFileSync(
+      ffmpegExe,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=blue:s=128x72:r=25:d=0.4',
+        '-c:v',
+        'libx264rgb',
+        '-pix_fmt',
+        'gbrp',
+        gbrClip
+      ],
+      { stdio: 'pipe', windowsHide: true }
+    )
+    execFileSync(
+      ffmpegExe,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=red:s=128x72:r=25:d=0.4',
+        '-c:v',
+        'mpeg4',
+        '-pix_fmt',
+        'yuv420p',
+        mp4vClip
+      ],
+      { stdio: 'pipe', windowsHide: true }
+    )
+
+    try {
+      const probeGbr = await ipcRendererMock.invoke('video:probe', gbrClip)
+      assert.strictEqual(probeGbr.recommendedMode, 'sw-ffmpeg')
+      assert.strictEqual(probeGbr.needsColorCorrection, true)
+      assert.ok(probeGbr.streamUrl && probeGbr.streamUrl.startsWith('http://127.0.0.1:'))
+
+      const probeMp4v = await ipcRendererMock.invoke('video:probe', mp4vClip)
+      assert.strictEqual(probeMp4v.codecName, 'mpeg4')
+      assert.strictEqual(probeMp4v.recommendedMode, 'sw-ffmpeg')
+      assert.strictEqual(probeMp4v.needsTimestampRepair, true)
+      assert.ok(probeMp4v.streamUrl && probeMp4v.streamUrl.startsWith('http://127.0.0.1:'))
+
+      const fetchStreamHead = (streamUrl) =>
+        new Promise((resolve, reject) => {
+          const req = http.get(streamUrl, (res) => {
+            const chunks = []
+            let total = 0
+            res.on('data', (chunk) => {
+              chunks.push(chunk)
+              total += chunk.length
+              if (total >= 256) {
+                req.destroy()
+                resolve({
+                  status: res.statusCode,
+                  contentType: res.headers['content-type'],
+                  buf: Buffer.concat(chunks)
+                })
+              }
+            })
+            res.on('end', () => {
+              resolve({
+                status: res.statusCode,
+                contentType: res.headers['content-type'],
+                buf: Buffer.concat(chunks)
+              })
+            })
+            res.on('error', reject)
+          })
+          req.on('error', (err) => {
+            // req.destroy() after collecting enough bytes can trigger ECONNRESET on keepalive
+            if (err && err.code === 'ECONNRESET') return
+            reject(err)
+          })
+        })
+
+      for (const u of [probeGbr.streamUrl, probeMp4v.streamUrl]) {
+        const res = await fetchStreamHead(u)
+        assert.strictEqual(res.status, 200)
+        assert.strictEqual(res.contentType, 'video/mp4')
+        assert.ok(res.buf.includes(Buffer.from('ftyp')), 'Stream output must contain MP4 ftyp box')
+      }
+    } finally {
+      videoPipelineService.stopServer()
+    }
   })
 
   // Cleanup test artifacts

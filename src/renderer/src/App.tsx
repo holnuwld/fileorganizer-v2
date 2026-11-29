@@ -128,6 +128,26 @@ export const App: React.FC = () => {
     loadTagDb()
   }, [loadSettings, loadPresets, loadHistory, loadTagDb])
 
+  // Subscribe to folder load progress & automatic fingerprint tag re-linking events
+  useEffect(() => {
+    const api = typeof window !== 'undefined' ? window.electronAPI : undefined
+    const unsubProgress = api?.onFolderLoadProgress?.((progress) => {
+      useExplorerStore.getState().setLoadProgress(progress)
+    })
+    const unsubRelink = api?.onDbRelinked?.(async (payload) => {
+      await useTagStore.getState().loadTagDb()
+      if (payload.relinkedCount > 0) {
+        useTagStore
+          .getState()
+          .showToast(`이동/이름변경된 파일 ${payload.relinkedCount}개의 태그가 자동 복구되었습니다.`)
+      }
+    })
+    return () => {
+      unsubProgress?.()
+      unsubRelink?.()
+    }
+  }, [])
+
   // Sync preset tab default when mode changes
   useEffect(() => {
     setPresetTab(appMode === 'tag' ? 'tag' : 'move')

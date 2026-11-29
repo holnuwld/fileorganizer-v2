@@ -14,8 +14,11 @@ import {
   IndexResult,
   EmptyTrashResult,
   CustomThumbnailEntry,
+  FingerprintMetadata,
   TagDatabaseState
 } from '../preload/types'
+
+const FINGERPRINT_CHUNK_BYTES = 64 * 1024 // 64 KB head / middle / tail
 
 const IMAGE_EXTENSIONS = new Set([
   '.jpg',
@@ -98,7 +101,9 @@ function createDefaultDb(): TagDatabaseState {
     bookmarks: {},
     tempTrash: [],
     indexedFiles: {},
-    customThumbnails: {}
+    customThumbnails: {},
+    fileFingerprints: {},
+    fingerprintMetadata: {}
   }
 }
 
@@ -167,6 +172,14 @@ export class TagDbService {
           customThumbnails:
             parsed.customThumbnails && typeof parsed.customThumbnails === 'object'
               ? parsed.customThumbnails
+              : {},
+          fileFingerprints:
+            parsed.fileFingerprints && typeof parsed.fileFingerprints === 'object'
+              ? parsed.fileFingerprints
+              : {},
+          fingerprintMetadata:
+            parsed.fingerprintMetadata && typeof parsed.fingerprintMetadata === 'object'
+              ? parsed.fingerprintMetadata
               : {}
         }
         return this.cache
@@ -377,6 +390,8 @@ export class TagDbService {
       }
     }
 
+    const relinkResult = await this.reconcileFilesByFingerprint(collected)
+
     const prevFiles = db.indexedFiles[workspaceId] || []
     const prevKeys = new Set(prevFiles.map((f) => normalizePathKey(f.path)))
     const nextKeys = new Set(collected.map((f) => normalizePathKey(f.path)))
@@ -408,6 +423,7 @@ export class TagDbService {
       totalFiles: collected.length,
       addedCount,
       removedCount,
+      relinkedCount: relinkResult.relinkedCount,
       durationMs: Date.now() - started,
       indexedAt
     }
@@ -496,17 +512,45 @@ export class TagDbService {
     return true
   }
 
+  public reorderTagTypes(orderedIds: string[]): TagType[] {
+    const db = this.loadDb()
+    const rankMap = new Map<string, number>()
+    orderedIds.forEach((id, idx) => rankMap.set(id, idx))
+
+    const existingSorted = [...db.tagTypes].sort((a, b) => a.order - b.order)
+    let fallbackOrder = orderedIds.length
+    const nextTypes = existingSorted
+      .map((tt) => ({
+        ...tt,
+        order: rankMap.has(tt.id) ? rankMap.get(tt.id)! : fallbackOrder++
+      }))
+      .sort((a, b) => a.order - b.order)
+      .map((tt, idx) => ({ ...tt, order: idx }))
+
+    this.saveDb({
+      ...db,
+      tagTypes: nextTypes
+    })
+    return nextTypes
+  }
+
   // --- Tags ---
   public createTag(name: string, typeId: string, color?: string): Tag {
     const db = this.loadDb()
     const resolvedTypeId = db.tagTypes.some((t) => t.id === typeId)
       ? typeId
       : db.tagTypes[0]?.id || 'type-general'
+    const sameTypeTags = db.tags.filter((t) => t.typeId === resolvedTypeId)
+    const maxOrder = sameTypeTags.reduce(
+      (max, t, idx) => Math.max(max, typeof t.order === 'number' ? t.order : idx),
+      -1
+    )
     const tag: Tag = {
       id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: name.trim() || '새 태그',
       typeId: resolvedTypeId,
       ...(color ? { color } : {}),
+      order: maxOrder + 1,
       createdAt: Date.now()
     }
     this.saveDb({
@@ -514,6 +558,34 @@ export class TagDbService {
       tags: [...db.tags, tag]
     })
     return tag
+  }
+
+  public reorderTags(
+    updates: { id: string; typeId: string; order: number }[]
+  ): Tag[] {
+    const db = this.loadDb()
+    const updateMap = new Map(updates.map((u) => [u.id, u]))
+    const nextTags = db.tags
+      .map((t) => {
+        const patch = updateMap.get(t.id)
+        if (!patch) return t
+        return {
+          ...t,
+          typeId: patch.typeId,
+          order: patch.order
+        }
+      })
+      .sort((a, b) => {
+        const oa = typeof a.order === 'number' ? a.order : a.createdAt
+        const ob = typeof b.order === 'number' ? b.order : b.createdAt
+        return oa - ob
+      })
+
+    this.saveDb({
+      ...db,
+      tags: nextTags
+    })
+    return nextTags
   }
 
   public updateTag(
@@ -590,6 +662,8 @@ export class TagDbService {
 
     const nextFileTags = { ...db.fileTags }
     const nextKnownFiles = { ...db.knownFiles }
+    const nextFingerprints = { ...(db.fileFingerprints || {}) }
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
 
     let effectiveAction: 'add' | 'remove'
     if (action === 'toggle') {
@@ -612,6 +686,7 @@ export class TagDbService {
           nextFileTags[key] = [...current, tagId]
           updatedPaths.push(file.path)
         }
+        this.recordFingerprintIntoMaps(file.path, key, nextFingerprints, nextFingerprintMeta)
       } else {
         if (current.includes(tagId)) {
           const filtered = current.filter((id) => id !== tagId)
@@ -628,10 +703,36 @@ export class TagDbService {
     this.saveDb({
       ...db,
       fileTags: nextFileTags,
-      knownFiles: nextKnownFiles
+      knownFiles: nextKnownFiles,
+      fileFingerprints: nextFingerprints,
+      fingerprintMetadata: nextFingerprintMeta
     })
 
     return { actionPerformed: effectiveAction, updatedPaths }
+  }
+
+  public clearTagsFromFiles(files: FileEntry[]): string[] {
+    const db = this.loadDb()
+    if (!files || files.length === 0) return []
+
+    const nextFileTags = { ...db.fileTags }
+    const updatedPaths: string[] = []
+    for (const file of files) {
+      const key = normalizePathKey(file.path)
+      if (nextFileTags[key] && nextFileTags[key].length > 0) {
+        delete nextFileTags[key]
+        updatedPaths.push(file.path)
+      }
+    }
+
+    if (updatedPaths.length > 0) {
+      this.saveDb({
+        ...db,
+        fileTags: nextFileTags
+      })
+    }
+
+    return updatedPaths
   }
 
   // --- Tag Slots & Presets ---
@@ -709,13 +810,18 @@ export class TagDbService {
 
     const existing = db.bookmarks[key] || []
     const nextList = [...existing, bookmark].sort((a, b) => a.startTime - b.startTime)
+    const nextFingerprints = { ...(db.fileFingerprints || {}) }
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
+    this.recordFingerprintIntoMaps(filePath, key, nextFingerprints, nextFingerprintMeta)
 
     this.saveDb({
       ...db,
       bookmarks: {
         ...db.bookmarks,
         [key]: nextList
-      }
+      },
+      fileFingerprints: nextFingerprints,
+      fingerprintMetadata: nextFingerprintMeta
     })
     return bookmark
   }
@@ -887,12 +993,18 @@ export class TagDbService {
         path: thumbPath,
         updatedAt: Date.now()
       }
+      const nextFingerprints = { ...(db.fileFingerprints || {}) }
+      const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
+      this.recordFingerprintIntoMaps(filePath, key, nextFingerprints, nextFingerprintMeta)
+
       this.saveDb({
         ...db,
         customThumbnails: {
           ...db.customThumbnails,
           [key]: entry
-        }
+        },
+        fileFingerprints: nextFingerprints,
+        fingerprintMetadata: nextFingerprintMeta
       })
       return entry
     } catch (err) {
@@ -981,10 +1093,22 @@ export class TagDbService {
     const nextKnownFiles = { ...db.knownFiles }
     const nextBookmarks = { ...db.bookmarks }
     const nextCustomThumbnails = { ...db.customThumbnails }
+    const nextFingerprints = { ...(db.fileFingerprints || {}) }
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
     for (const k of deletedKeys) {
       delete nextFileTags[k]
       delete nextKnownFiles[k]
       delete nextBookmarks[k]
+      const fp = nextFingerprints[k]
+      if (fp) {
+        delete nextFingerprints[k]
+        if (
+          nextFingerprintMeta[fp] &&
+          normalizePathKey(nextFingerprintMeta[fp].lastPath) === k
+        ) {
+          delete nextFingerprintMeta[fp]
+        }
+      }
       const thumbEntry = nextCustomThumbnails[k]
       if (thumbEntry) {
         try {
@@ -1010,10 +1134,270 @@ export class TagDbService {
       knownFiles: nextKnownFiles,
       bookmarks: nextBookmarks,
       indexedFiles: nextIndexedFiles,
-      customThumbnails: nextCustomThumbnails
+      customThumbnails: nextCustomThumbnails,
+      fileFingerprints: nextFingerprints,
+      fingerprintMetadata: nextFingerprintMeta
     })
 
     return { deletedCount, failedItems }
+  }
+
+  // --- Content Fingerprinting & Auto-Relink ---
+  public computeFileFingerprintSync(
+    filePath: string
+  ): { fingerprint: string; size: number } | null {
+    try {
+      const stat = fs.statSync(filePath)
+      if (!stat.isFile() || stat.size <= 0) return null
+      const size = stat.size
+      const hash = crypto.createHash('sha256')
+      hash.update(`${size}:`)
+
+      const fd = fs.openSync(filePath, 'r')
+      try {
+        if (size <= FINGERPRINT_CHUNK_BYTES * 3) {
+          const buf = Buffer.allocUnsafe(size)
+          let totalRead = 0
+          while (totalRead < size) {
+            const bytes = fs.readSync(fd, buf, totalRead, size - totalRead, totalRead)
+            if (bytes <= 0) break
+            totalRead += bytes
+          }
+          hash.update(buf.subarray(0, totalRead))
+        } else {
+          const buf = Buffer.allocUnsafe(FINGERPRINT_CHUNK_BYTES)
+          const midOffset = Math.max(0, Math.floor((size - FINGERPRINT_CHUNK_BYTES) / 2))
+          const tailOffset = Math.max(0, size - FINGERPRINT_CHUNK_BYTES)
+          for (const offset of [0, midOffset, tailOffset]) {
+            const bytes = fs.readSync(fd, buf, 0, FINGERPRINT_CHUNK_BYTES, offset)
+            if (bytes > 0) {
+              hash.update(buf.subarray(0, bytes))
+            }
+          }
+        }
+      } finally {
+        fs.closeSync(fd)
+      }
+
+      return {
+        fingerprint: `fp-${size}-${hash.digest('hex')}`,
+        size
+      }
+    } catch {
+      return null
+    }
+  }
+
+  public async computeFileFingerprint(
+    filePath: string
+  ): Promise<{ fingerprint: string; size: number } | null> {
+    let fh: fs.promises.FileHandle | null = null
+    try {
+      const stat = await fs.promises.stat(filePath)
+      if (!stat.isFile() || stat.size <= 0) return null
+      const size = stat.size
+      const hash = crypto.createHash('sha256')
+      hash.update(`${size}:`)
+
+      fh = await fs.promises.open(filePath, 'r')
+      if (size <= FINGERPRINT_CHUNK_BYTES * 3) {
+        const buf = Buffer.allocUnsafe(size)
+        let totalRead = 0
+        while (totalRead < size) {
+          const { bytesRead } = await fh.read(buf, totalRead, size - totalRead, totalRead)
+          if (bytesRead <= 0) break
+          totalRead += bytesRead
+        }
+        hash.update(buf.subarray(0, totalRead))
+      } else {
+        const buf = Buffer.allocUnsafe(FINGERPRINT_CHUNK_BYTES)
+        const midOffset = Math.max(0, Math.floor((size - FINGERPRINT_CHUNK_BYTES) / 2))
+        const tailOffset = Math.max(0, size - FINGERPRINT_CHUNK_BYTES)
+        for (const offset of [0, midOffset, tailOffset]) {
+          const { bytesRead } = await fh.read(buf, 0, FINGERPRINT_CHUNK_BYTES, offset)
+          if (bytesRead > 0) {
+            hash.update(buf.subarray(0, bytesRead))
+          }
+        }
+      }
+
+      return {
+        fingerprint: `fp-${size}-${hash.digest('hex')}`,
+        size
+      }
+    } catch {
+      return null
+    } finally {
+      if (fh) {
+        try {
+          await fh.close()
+        } catch {
+          // ignore close error
+        }
+      }
+    }
+  }
+
+  private recordFingerprintIntoMaps(
+    filePath: string,
+    normalizedKey: string,
+    fileFingerprints: Record<string, string>,
+    fingerprintMetadata: Record<string, FingerprintMetadata>
+  ): void {
+    const computed = this.computeFileFingerprintSync(filePath)
+    if (!computed) return
+    fileFingerprints[normalizedKey] = computed.fingerprint
+    fingerprintMetadata[computed.fingerprint] = {
+      fingerprint: computed.fingerprint,
+      size: computed.size,
+      lastPath: filePath,
+      updatedAt: Date.now()
+    }
+  }
+
+  public async reconcileFilesByFingerprint(
+    entries: FileEntry[]
+  ): Promise<{ relinkedCount: number; updatedPaths: string[] }> {
+    const db = this.loadDb()
+    const nextFileTags = { ...db.fileTags }
+    const nextKnownFiles = { ...db.knownFiles }
+    const nextBookmarks = { ...db.bookmarks }
+    const nextCustomThumbnails = { ...db.customThumbnails }
+    const nextFingerprints = { ...(db.fileFingerprints || {}) }
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
+    let metadataBackfilled = false
+
+    const trackedKeys = new Set<string>([
+      ...Object.keys(nextFileTags),
+      ...Object.keys(nextBookmarks),
+      ...Object.keys(nextCustomThumbnails)
+    ])
+
+    type MissingTracked = {
+      oldKey: string
+      oldPath: string
+      fingerprint: string
+      size: number
+    }
+    const missingBySize = new Map<number, MissingTracked[]>()
+
+    for (const oldKey of trackedKeys) {
+      const existingFp = nextFingerprints[oldKey]
+      const meta = existingFp ? nextFingerprintMeta[existingFp] : undefined
+      const candidatePath = nextKnownFiles[oldKey]?.path || meta?.lastPath || oldKey
+
+      if (fs.existsSync(candidatePath)) {
+        // Backfill fingerprints for tracked files already present on disk
+        if (!existingFp) {
+          const computed = await this.computeFileFingerprint(candidatePath)
+          if (computed) {
+            nextFingerprints[oldKey] = computed.fingerprint
+            nextFingerprintMeta[computed.fingerprint] = {
+              fingerprint: computed.fingerprint,
+              size: computed.size,
+              lastPath: candidatePath,
+              updatedAt: Date.now()
+            }
+            metadataBackfilled = true
+          }
+        }
+        continue
+      }
+
+      if (!existingFp || !meta || meta.size <= 0) continue
+      // Double-check original metadata path does not exist (avoid treating copies as moves)
+      if (meta.lastPath && fs.existsSync(meta.lastPath)) continue
+
+      const list = missingBySize.get(meta.size) || []
+      list.push({
+        oldKey,
+        oldPath: candidatePath,
+        fingerprint: existingFp,
+        size: meta.size
+      })
+      missingBySize.set(meta.size, list)
+    }
+
+    let relinkedCount = 0
+    const updatedPaths: string[] = []
+
+    if (missingBySize.size > 0 && entries.length > 0) {
+      for (const entry of entries) {
+        if (entry.isDirectory || entry.size <= 0) continue
+        const candidates = missingBySize.get(entry.size)
+        if (!candidates || candidates.length === 0) continue
+
+        const newKey = normalizePathKey(entry.path)
+        const computed = await this.computeFileFingerprint(entry.path)
+        if (!computed) continue
+
+        const matchIdx = candidates.findIndex(
+          (c) => c.fingerprint === computed.fingerprint && c.oldKey !== newKey
+        )
+        if (matchIdx === -1) continue
+
+        const matched = candidates[matchIdx]
+        candidates.splice(matchIdx, 1)
+
+        // Move tags
+        if (nextFileTags[matched.oldKey]) {
+          const merged = Array.from(
+            new Set([...(nextFileTags[newKey] || []), ...nextFileTags[matched.oldKey]])
+          )
+          nextFileTags[newKey] = merged
+          delete nextFileTags[matched.oldKey]
+        }
+
+        // Move bookmarks
+        if (nextBookmarks[matched.oldKey]) {
+          const existingBms = nextBookmarks[newKey] || []
+          const existingIds = new Set(existingBms.map((b) => b.id))
+          const mergedBms = [
+            ...existingBms,
+            ...nextBookmarks[matched.oldKey].filter((b) => !existingIds.has(b.id))
+          ].sort((a, b) => a.startTime - b.startTime)
+          nextBookmarks[newKey] = mergedBms
+          delete nextBookmarks[matched.oldKey]
+        }
+
+        // Move custom thumbnail
+        if (nextCustomThumbnails[matched.oldKey]) {
+          if (!nextCustomThumbnails[newKey]) {
+            nextCustomThumbnails[newKey] = nextCustomThumbnails[matched.oldKey]
+          }
+          delete nextCustomThumbnails[matched.oldKey]
+        }
+
+        // Move knownFile & fingerprint pointer
+        delete nextKnownFiles[matched.oldKey]
+        nextKnownFiles[newKey] = entry
+        delete nextFingerprints[matched.oldKey]
+        nextFingerprints[newKey] = matched.fingerprint
+        nextFingerprintMeta[matched.fingerprint] = {
+          fingerprint: matched.fingerprint,
+          size: matched.size,
+          lastPath: entry.path,
+          updatedAt: Date.now()
+        }
+
+        relinkedCount++
+        updatedPaths.push(entry.path)
+      }
+    }
+
+    if (relinkedCount > 0 || metadataBackfilled) {
+      this.saveDb({
+        ...db,
+        fileTags: nextFileTags,
+        knownFiles: nextKnownFiles,
+        bookmarks: nextBookmarks,
+        customThumbnails: nextCustomThumbnails,
+        fileFingerprints: nextFingerprints,
+        fingerprintMetadata: nextFingerprintMeta
+      })
+    }
+
+    return { relinkedCount, updatedPaths }
   }
 
   // --- Path Sync Helper ---
@@ -1062,6 +1446,22 @@ export class TagDbService {
       changed = true
     }
 
+    const nextFingerprints = { ...(db.fileFingerprints || {}) }
+    const nextFingerprintMeta = { ...(db.fingerprintMetadata || {}) }
+    if (nextFingerprints[oldKey]) {
+      const fp = nextFingerprints[oldKey]
+      nextFingerprints[newKey] = fp
+      delete nextFingerprints[oldKey]
+      if (nextFingerprintMeta[fp]) {
+        nextFingerprintMeta[fp] = {
+          ...nextFingerprintMeta[fp],
+          lastPath: newPath,
+          updatedAt: Date.now()
+        }
+      }
+      changed = true
+    }
+
     const nextTempTrash = db.tempTrash.map((item) => {
       if (normalizePathKey(item.path) === oldKey) {
         changed = true
@@ -1099,7 +1499,9 @@ export class TagDbService {
         bookmarks: nextBookmarks,
         tempTrash: nextTempTrash,
         indexedFiles: nextIndexedFiles,
-        customThumbnails: nextCustomThumbnails
+        customThumbnails: nextCustomThumbnails,
+        fileFingerprints: nextFingerprints,
+        fingerprintMetadata: nextFingerprintMeta
       })
     }
   }

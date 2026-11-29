@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fsService } from './fs-service'
 import { storeService } from './store'
 import { tagDbService } from './tag-db'
+import { videoPipelineService } from './video-pipeline'
 import {
   ConflictResolution,
   FileEntry,
@@ -22,7 +23,8 @@ import {
   VideoBookmark,
   TempTrashItem,
   EmptyTrashResult,
-  CustomThumbnailEntry
+  CustomThumbnailEntry,
+  VideoProbeInfo
 } from '../preload/types'
 
 const MAX_THUMBNAIL_CONCURRENCY = 2
@@ -70,21 +72,55 @@ export function registerIpcHandlers(): void {
     return await fsService.getFolderTree(dirPath)
   })
 
+  const canSendTo = (sender?: Electron.WebContents): boolean =>
+    Boolean(
+      sender &&
+        typeof sender.send === 'function' &&
+        (typeof sender.isDestroyed !== 'function' || !sender.isDestroyed())
+    )
+
+  const loadFolderWithProgressAndRelink = async (
+    sender: Electron.WebContents,
+    dirPath: string,
+    sortBy: 'isDirectory' | 'name' | 'mtime' | 'size' = 'name',
+    sortOrder: 'asc' | 'desc' = 'asc'
+  ): Promise<FileEntry[]> => {
+    const entries = await fsService.getFolderContents(
+      dirPath,
+      sortBy,
+      sortOrder,
+      (loaded, total, percent) => {
+        if (canSendTo(sender)) {
+          sender.send('fs:loadProgress', { folderPath: dirPath, loaded, total, percent })
+        }
+      }
+    )
+    try {
+      const relink = await tagDbService.reconcileFilesByFingerprint(entries)
+      if (relink.relinkedCount > 0 && canSendTo(sender)) {
+        sender.send('db:relinked', relink)
+      }
+    } catch (err) {
+      console.warn('[ipc] Fingerprint relink check failed:', err)
+    }
+    return entries
+  }
+
   ipcMain.handle(
     'fs:getFolderContents',
     async (
-      _event,
+      event,
       dirPath: string,
       sortBy: 'isDirectory' | 'name' | 'mtime' | 'size' = 'name',
       sortOrder: 'asc' | 'desc' = 'asc'
     ): Promise<FileEntry[]> => {
-      return await fsService.getFolderContents(dirPath, sortBy, sortOrder)
+      return await loadFolderWithProgressAndRelink(event.sender, dirPath, sortBy, sortOrder)
     }
   )
 
   // Alias for getFolderContents to match renderer's readDirectory call
-  ipcMain.handle('fs:readDirectory', async (_event, dirPath: string): Promise<FileEntry[]> => {
-    return await fsService.getFolderContents(dirPath)
+  ipcMain.handle('fs:readDirectory', async (event, dirPath: string): Promise<FileEntry[]> => {
+    return await loadFolderWithProgressAndRelink(event.sender, dirPath)
   })
 
   ipcMain.handle(
@@ -349,6 +385,13 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle(
+    'tagType:reorder',
+    async (_event, orderedIds: string[]): Promise<TagType[]> => {
+      return tagDbService.reorderTagTypes(orderedIds)
+    }
+  )
+
+  ipcMain.handle(
     'tag:create',
     async (_event, name: string, typeId: string, color?: string): Promise<Tag> => {
       return tagDbService.createTag(name, typeId, color)
@@ -371,6 +414,13 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle(
+    'tag:reorder',
+    async (_event, updates: { id: string; typeId: string; order: number }[]): Promise<Tag[]> => {
+      return tagDbService.reorderTags(updates)
+    }
+  )
+
+  ipcMain.handle(
     'tag:applyToFiles',
     async (
       _event,
@@ -381,6 +431,10 @@ export function registerIpcHandlers(): void {
       return tagDbService.applyTagToFiles(files, tagId, action)
     }
   )
+
+  ipcMain.handle('tag:clearFromFiles', async (_event, files: FileEntry[]): Promise<string[]> => {
+    return tagDbService.clearTagsFromFiles(files)
+  })
 
   ipcMain.handle(
     'tag:saveSlots',
@@ -481,5 +535,10 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle('trash:empty', async (): Promise<EmptyTrashResult> => {
     return await tagDbService.emptyTempTrash()
+  })
+
+  // --- Hybrid Video Pipeline ---
+  ipcMain.handle('video:probe', async (_event, filePath: string): Promise<VideoProbeInfo> => {
+    return await videoPipelineService.probeVideo(filePath)
   })
 }

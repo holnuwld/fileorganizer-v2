@@ -67,12 +67,14 @@ export const FolderContents: React.FC = () => {
     viewSource,
     files,
     selectedFileIndex,
+    selectedFile,
     selectedFilePaths,
     clearSelection,
     clipboard,
     selectFile,
     exitVirtualViewAndReloadFolder,
     isLoadingFiles,
+    loadProgress,
     sortColumn,
     sortDirection,
     setSort,
@@ -91,12 +93,15 @@ export const FolderContents: React.FC = () => {
     bookmarks,
     selectedFileTagIds,
     selectedBookmarkTagIds,
+    showUntaggedOnly,
     randomPlayEnabled,
     randomRangeBookmarksOnly,
     tempTrash,
     toggleFileTagFilter,
     toggleBookmarkTagFilter,
     clearTagFilters,
+    applyTagToFiles,
+    clearTagsFromFiles,
     toggleRandomPlay,
     playNextRandom,
     setRandomRangeBookmarksOnly,
@@ -595,7 +600,11 @@ export const FolderContents: React.FC = () => {
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <span className="flex items-center gap-1 text-[11px] font-semibold text-blue-300 mr-1">
                 <TagIcon className="w-3.5 h-3.5" />
-                <span>태그 필터 결과 ({files.length})</span>
+                <span>
+                  {showUntaggedOnly
+                    ? `미태그 파일 목록 (${files.length})`
+                    : `태그 필터 결과 (${files.length})`}
+                </span>
               </span>
               {Array.from(selectedFileTagIds).map((tid) => {
                 const tag = tagMap.get(tid)
@@ -1070,6 +1079,99 @@ export const FolderContents: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* 3. Bottom Strip: Selected File(s) Applied Tags + Bulk Clear + Folder Loading % */}
+      {(() => {
+        const selectedFilesList = files.filter((f) => selectedFilePaths.has(f.path))
+        if (selectedFilesList.length === 0 && selectedFile) {
+          selectedFilesList.push(selectedFile)
+        }
+        const tagCounts = new Map<string, number>()
+        for (const f of selectedFilesList) {
+          const ids = fileTags[normalizePathKey(f.path)] || []
+          for (const tid of ids) {
+            tagCounts.set(tid, (tagCounts.get(tid) || 0) + 1)
+          }
+        }
+        const appliedTagEntries = Array.from(tagCounts.entries())
+          .map(([tid, count]) => ({ tag: tagMap.get(tid), count }))
+          .filter((item): item is { tag: NonNullable<typeof item.tag>; count: number } =>
+            Boolean(item.tag)
+          )
+
+        return (
+          <div className="shrink-0 min-h-[34px] px-3 py-1.5 border-t border-zinc-800/80 bg-zinc-900/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+              <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 shrink-0 mr-0.5">
+                <TagIcon className="w-3 h-3 text-blue-400" />
+                <span>
+                  {selectedFilesList.length > 1
+                    ? `선택 ${selectedFilesList.length}개 태그:`
+                    : '적용 태그:'}
+                </span>
+              </span>
+              {selectedFilesList.length === 0 ? (
+                <span className="text-[11px] text-zinc-600">파일을 선택하세요</span>
+              ) : appliedTagEntries.length === 0 ? (
+                <span className="text-[11px] text-zinc-500">적용된 태그 없음</span>
+              ) : (
+                <>
+                  {appliedTagEntries.map(({ tag, count }) => {
+                    const color = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
+                    return (
+                      <span
+                        key={tag.id}
+                        style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: color }}
+                        />
+                        <span className="max-w-[140px] truncate">{tag.name}</span>
+                        {selectedFilesList.length > 1 && count < selectedFilesList.length && (
+                          <span className="text-[10px] text-zinc-400 font-mono">
+                            ({count}/{selectedFilesList.length})
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => applyTagToFiles(selectedFilesList, tag.id, 'remove')}
+                          title={`선택된 파일에서 '${tag.name}' 태그 제거`}
+                          className="text-zinc-400 hover:text-white ml-0.5 transition"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => clearTagsFromFiles(selectedFilesList)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-950/50 hover:bg-red-900/60 border border-red-500/40 text-[11px] text-red-200 transition ml-1"
+                    title="선택된 파일의 모든 태그 삭제"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>태그 전체 삭제</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {isLoadingFiles && (
+              <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-mono text-blue-300">
+                <div className="w-16 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                  <div
+                    className="h-full bg-blue-500 transition-all duration-100"
+                    style={{ width: `${loadProgress?.percent ?? 0}%` }}
+                  />
+                </div>
+                <span>{loadProgress?.percent ?? 0}%</span>
+              </div>
+            )}
+          </div>
+        )
+      })()}
 
       {/* File Right-Click Context Menu */}
       {fileContextMenu && (

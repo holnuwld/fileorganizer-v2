@@ -18,11 +18,15 @@ import {
   Star,
   Camera,
   Trash2,
-  X
+  X,
+  Cpu,
+  Monitor
 } from 'lucide-react'
 import { useExplorerStore } from '../store/useExplorerStore'
 import { useSettingsStore } from '../store/useSettingsStore'
 import { useTagStore, normalizePathKey } from '../store/useTagStore'
+import { VideoDecodeMode, VideoProbeInfo } from '../types'
+import { VideoShaderCanvas } from './VideoShaderCanvas'
 
 function formatDuration(sec: number): string {
   if (isNaN(sec) || sec < 0) return '00:00'
@@ -89,8 +93,21 @@ export const MediaPreview: React.FC = () => {
     }, ms)
   }
 
-  // Codec/Playback error state
+  // Codec/Playback error & Hybrid decoding pipeline state
   const [videoError, setVideoError] = useState<string | null>(null)
+  const [probeInfo, setProbeInfo] = useState<VideoProbeInfo | null>(null)
+  const [isProbing, setIsProbing] = useState<boolean>(false)
+  const [activeDecodeMode, setActiveDecodeMode] = useState<VideoDecodeMode>('hw-direct')
+  const [swStreamOffsetSec, setSwStreamOffsetSec] = useState<number>(0)
+  const [swSeekVersion, setSwSeekVersion] = useState<number>(0)
+  const [shaderFailed, setShaderFailed] = useState<boolean>(false)
+  const [fallbackTriggered, setFallbackTriggered] = useState<boolean>(false)
+  const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null)
+
+  const pendingAutoPlayRef = useRef<boolean>(false)
+  const handleShaderFallback = React.useCallback(() => {
+    setShaderFailed(true)
+  }, [])
 
   // Photo viewer states
   const [zoomLevel, setZoomLevel] = useState<number>(1)
@@ -107,7 +124,7 @@ export const MediaPreview: React.FC = () => {
     return bookmarks[normalizePathKey(selectedFile.path)] || []
   }, [selectedFile, bookmarks])
 
-  // Reset states when selectedFile changes
+  // Reset states when selectedFile changes & run ffprobe classification for videos
   useEffect(() => {
     setZoomLevel(1)
     setRotation(0)
@@ -119,7 +136,152 @@ export const MediaPreview: React.FC = () => {
     setHoverSeekInfo(null)
     setPendingRange(null)
     setSelectedBookmark(null)
+    setProbeInfo(null)
+    setActiveDecodeMode('hw-direct')
+    setSwStreamOffsetSec(0)
+    setSwSeekVersion(0)
+    setShaderFailed(false)
+    setFallbackTriggered(false)
+    setScrubPreviewSec(null)
+    pendingAutoPlayRef.current = false
+
+    if (!selectedFile || selectedFile.type !== 'video') {
+      setIsProbing(false)
+      return
+    }
+
+    const api = typeof window !== 'undefined' ? window.electronAPI : undefined
+    if (!api?.probeVideo) {
+      setIsProbing(false)
+      return
+    }
+
+    let cancelled = false
+    setIsProbing(true)
+    api
+      .probeVideo(selectedFile.path)
+      .then((info) => {
+        if (cancelled) return
+        setProbeInfo(info)
+        if (info.durationSec > 0) {
+          setDuration(info.durationSec)
+        }
+        setActiveDecodeMode(info.recommendedMode)
+
+        if (info.recommendedMode === 'sw-ffmpeg') {
+          const tagState = useTagStore.getState()
+          const activeRange = tagState.activePlaybackRange
+          if (
+            activeRange &&
+            normalizePathKey(activeRange.filePath) === normalizePathKey(selectedFile.path)
+          ) {
+            setSwStreamOffsetSec(activeRange.startTime)
+          } else if (useSettingsStore.getState().settings.playFromBookmark) {
+            const preferredBm = tagState.getPreferredBookmarkForFile(selectedFile.path)
+            if (preferredBm) {
+              setSwStreamOffsetSec(preferredBm.startTime)
+            }
+          }
+          if (
+            useSettingsStore.getState().settings.autoPlayVideo ||
+            tagState.randomPlayEnabled
+          ) {
+            pendingAutoPlayRef.current = true
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn('[MediaPreview] probeVideo failed:', err)
+      })
+      .finally(() => {
+        if (!cancelled) setIsProbing(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
   }, [selectedFile?.path, setSelectedBookmark])
+
+  const effectiveDuration =
+    probeInfo?.durationSec && probeInfo.durationSec > 0 ? probeInfo.durationSec : duration
+  const effectiveCurrentTime =
+    scrubPreviewSec !== null
+      ? scrubPreviewSec
+      : activeDecodeMode === 'sw-ffmpeg'
+        ? swStreamOffsetSec + currentTime
+        : currentTime
+
+  // Keep latest values accessible inside event listeners without stale closures
+  const playbackStateRef = useRef({
+    activeDecodeMode,
+    effectiveDuration,
+    effectiveCurrentTime,
+    swStreamOffsetSec,
+    probeInfo
+  })
+  useEffect(() => {
+    playbackStateRef.current = {
+      activeDecodeMode,
+      effectiveDuration,
+      effectiveCurrentTime,
+      swStreamOffsetSec,
+      probeInfo
+    }
+  }, [activeDecodeMode, effectiveDuration, effectiveCurrentTime, swStreamOffsetSec, probeInfo])
+
+  // Watchdog: detect stalled HW decoding (FPS drops to 0 / readyState stalls > 1.8s) and switch to SW FFmpeg
+  useEffect(() => {
+    if (
+      !selectedFile ||
+      selectedFile.type !== 'video' ||
+      activeDecodeMode !== 'hw-direct' ||
+      !isPlaying ||
+      isScrubbing ||
+      Boolean(videoError) ||
+      fallbackTriggered ||
+      !probeInfo?.streamUrl
+    ) {
+      return
+    }
+
+    let lastTime = videoRef.current?.currentTime ?? 0
+    let lastProgressAt = Date.now()
+
+    const timer = setInterval(() => {
+      const v = videoRef.current
+      if (!v || v.paused || v.ended) {
+        lastProgressAt = Date.now()
+        lastTime = v?.currentTime ?? 0
+        return
+      }
+      const cur = v.currentTime
+      if (Math.abs(cur - lastTime) > 0.01) {
+        lastTime = cur
+        lastProgressAt = Date.now()
+        return
+      }
+
+      if (Date.now() - lastProgressAt >= 1800) {
+        setFallbackTriggered(true)
+        setActiveDecodeMode('sw-ffmpeg')
+        setSwStreamOffsetSec(cur)
+        setCurrentTime(0)
+        pendingAutoPlayRef.current = true
+        setSwSeekVersion((s) => s + 1)
+        showHudBanner('HW 디코딩 정지 감지 → SW FFmpeg 자동 전환', 1800)
+      }
+    }, 500)
+
+    return () => clearInterval(timer)
+  }, [
+    selectedFile,
+    activeDecodeMode,
+    isPlaying,
+    isScrubbing,
+    videoError,
+    fallbackTriggered,
+    probeInfo?.streamUrl
+  ])
 
   // Escape cancels pending bookmark start
   useEffect(() => {
@@ -134,6 +296,46 @@ export const MediaPreview: React.FC = () => {
     return () => window.removeEventListener('keydown', handleEsc)
   }, [pendingRangeStart])
 
+  const seekVideoTo = (targetSec: number, autoPlayAfter = true) => {
+    const v = videoRef.current
+    if (!v) return
+    const dur = playbackStateRef.current.effectiveDuration || v.duration || targetSec
+    const clamped = Math.max(0, Math.min(dur > 0 ? dur : targetSec, targetSec))
+
+    if (playbackStateRef.current.activeDecodeMode === 'sw-ffmpeg') {
+      const offset = playbackStateRef.current.swStreamOffsetSec
+      const localTarget = clamped - offset
+      // Fast in-buffer seek if target lies within current stream's seekable range
+      if (localTarget >= 0 && v.seekable && v.seekable.length > 0) {
+        const seekEnd = v.seekable.end(v.seekable.length - 1)
+        if (localTarget <= seekEnd - 0.15) {
+          v.currentTime = localTarget
+          setCurrentTime(localTarget)
+          if (autoPlayAfter && v.paused) {
+            v.play()
+              .then(() => setIsPlaying(true))
+              .catch(() => {})
+          }
+          return
+        }
+      }
+
+      pendingAutoPlayRef.current = autoPlayAfter || !v.paused
+      setSwStreamOffsetSec(clamped)
+      setCurrentTime(0)
+      setSwSeekVersion((s) => s + 1)
+      return
+    }
+
+    v.currentTime = clamped
+    setCurrentTime(clamped)
+    if (autoPlayAfter && v.paused) {
+      v.play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {})
+    }
+  }
+
   // Handle same-file random bookmark jumps when activePlaybackRange changes
   useEffect(() => {
     if (!activePlaybackRange || !selectedFile || !videoRef.current) return
@@ -141,7 +343,12 @@ export const MediaPreview: React.FC = () => {
       return
     }
     firedRangeTriggerRef.current = null
-    if (videoRef.current.readyState >= 1) {
+    if (activeDecodeMode === 'sw-ffmpeg') {
+      pendingAutoPlayRef.current = true
+      setSwStreamOffsetSec(activePlaybackRange.startTime)
+      setCurrentTime(0)
+      setSwSeekVersion((s) => s + 1)
+    } else if (videoRef.current.readyState >= 1) {
       videoRef.current.currentTime = activePlaybackRange.startTime
       setCurrentTime(activePlaybackRange.startTime)
       videoRef.current
@@ -149,11 +356,11 @@ export const MediaPreview: React.FC = () => {
         .then(() => setIsPlaying(true))
         .catch(() => {})
     }
-  }, [activePlaybackRange?.triggerId])
+  }, [activePlaybackRange?.triggerId, activeDecodeMode, selectedFile])
 
   const triggerBookmarkStart = async () => {
     if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
-    const cur = videoRef.current.currentTime || 0
+    const cur = playbackStateRef.current.effectiveCurrentTime || 0
     const pending = pendingRangeStartRef.current
     if (pending === null) {
       setPendingRange(cur)
@@ -167,7 +374,7 @@ export const MediaPreview: React.FC = () => {
 
   const triggerBookmarkEnd = async () => {
     if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
-    const cur = videoRef.current.currentTime || 0
+    const cur = playbackStateRef.current.effectiveCurrentTime || 0
     const pending = pendingRangeStartRef.current
     if (pending !== null) {
       const start = Math.min(pending, cur)
@@ -234,9 +441,10 @@ export const MediaPreview: React.FC = () => {
         }
       } else if (action === 'seek' && typeof seconds === 'number') {
         const v = videoRef.current
-        const newTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + seconds))
-        v.currentTime = newTime
-        setCurrentTime(newTime)
+        const baseCur = playbackStateRef.current.effectiveCurrentTime
+        const dur = playbackStateRef.current.effectiveDuration || v.duration || 0
+        const newTime = Math.max(0, dur > 0 ? Math.min(dur, baseCur + seconds) : baseCur + seconds)
+        seekVideoTo(newTime, !v.paused)
 
         const sign = seconds > 0 ? `+${seconds}s` : `${seconds}s`
         showHudBanner(sign, 850)
@@ -267,10 +475,13 @@ export const MediaPreview: React.FC = () => {
   // Video events
   const handleTimeUpdate = () => {
     if (!videoRef.current) return
-    const cur = videoRef.current.currentTime
+    const localCur = videoRef.current.currentTime
     if (!isScrubbing) {
-      setCurrentTime(cur)
+      setCurrentTime(localCur)
     }
+
+    const absCur =
+      activeDecodeMode === 'sw-ffmpeg' ? swStreamOffsetSec + localCur : localCur
 
     const tagState = useTagStore.getState()
     if (
@@ -280,7 +491,7 @@ export const MediaPreview: React.FC = () => {
       selectedFile &&
       normalizePathKey(tagState.activePlaybackRange.filePath) ===
         normalizePathKey(selectedFile.path) &&
-      cur >= tagState.activePlaybackRange.endTime &&
+      absCur >= tagState.activePlaybackRange.endTime &&
       firedRangeTriggerRef.current !== tagState.activePlaybackRange.triggerId
     ) {
       firedRangeTriggerRef.current = tagState.activePlaybackRange.triggerId
@@ -290,33 +501,53 @@ export const MediaPreview: React.FC = () => {
 
   const handleLoadedMetadata = () => {
     if (videoRef.current && selectedFile) {
-      const dur = videoRef.current.duration
-      setDuration(dur)
+      const rawDur = videoRef.current.duration
+      if (Number.isFinite(rawDur) && rawDur > 0) {
+        setDuration((prev) => Math.max(prev, rawDur))
+      }
+      const dur =
+        probeInfo?.durationSec && probeInfo.durationSec > 0
+          ? probeInfo.durationSec
+          : Number.isFinite(rawDur)
+            ? rawDur
+            : 0
       videoRef.current.volume = settings.videoVolume
       videoRef.current.muted = settings.videoMuted
 
       const tagState = useTagStore.getState()
       const activeRange = tagState.activePlaybackRange
-      if (
-        activeRange &&
-        normalizePathKey(activeRange.filePath) === normalizePathKey(selectedFile.path)
-      ) {
-        firedRangeTriggerRef.current = null
-        const targetStart = Math.max(0, Math.min(dur || activeRange.startTime, activeRange.startTime))
-        videoRef.current.currentTime = targetStart
-        setCurrentTime(targetStart)
-        showHudBanner(`랜덤 구간: ${formatDuration(targetStart)}~${formatDuration(activeRange.endTime)}`, 1400)
-      } else if (useSettingsStore.getState().settings.playFromBookmark) {
-        const preferredBm = getPreferredBookmarkForFile(selectedFile.path)
-        if (preferredBm) {
-          const targetStart = Math.max(0, Math.min(dur || preferredBm.startTime, preferredBm.startTime))
+      if (activeDecodeMode === 'hw-direct') {
+        if (
+          activeRange &&
+          normalizePathKey(activeRange.filePath) === normalizePathKey(selectedFile.path)
+        ) {
+          firedRangeTriggerRef.current = null
+          const targetStart = Math.max(
+            0,
+            Math.min(dur || activeRange.startTime, activeRange.startTime)
+          )
           videoRef.current.currentTime = targetStart
           setCurrentTime(targetStart)
-          showHudBanner(`★ 북마크부터 재생 (${formatDuration(targetStart)})`, 1400)
+          showHudBanner(
+            `랜덤 구간: ${formatDuration(targetStart)}~${formatDuration(activeRange.endTime)}`,
+            1400
+          )
+        } else if (useSettingsStore.getState().settings.playFromBookmark) {
+          const preferredBm = getPreferredBookmarkForFile(selectedFile.path)
+          if (preferredBm) {
+            const targetStart = Math.max(
+              0,
+              Math.min(dur || preferredBm.startTime, preferredBm.startTime)
+            )
+            videoRef.current.currentTime = targetStart
+            setCurrentTime(targetStart)
+            showHudBanner(`★ 북마크부터 재생 (${formatDuration(targetStart)})`, 1400)
+          }
         }
       }
 
-      if (settings.autoPlayVideo || tagState.randomPlayEnabled) {
+      if (pendingAutoPlayRef.current || settings.autoPlayVideo || tagState.randomPlayEnabled) {
+        pendingAutoPlayRef.current = false
         videoRef.current
           .play()
           .then(() => setIsPlaying(true))
@@ -346,42 +577,51 @@ export const MediaPreview: React.FC = () => {
   }
 
   const jumpToTime = (sec: number, autoPlay = true) => {
-    if (!videoRef.current) return
-    const clamped = Math.max(0, Math.min(duration || videoRef.current.duration || sec, sec))
-    videoRef.current.currentTime = clamped
-    setCurrentTime(clamped)
-    if (autoPlay && videoRef.current.paused) {
-      videoRef.current
-        .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => {})
-    }
+    seekVideoTo(sec, autoPlay)
+  }
+
+  const calcClientSeekTime = (el: HTMLElement | null, clientX: number): number | null => {
+    if (!el || !videoRef.current) return null
+    const dur = effectiveDuration || videoRef.current.duration || 0
+    if (dur <= 0 || !Number.isFinite(dur)) return null
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0) return null
+    const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+    return pos * dur
   }
 
   // Seek helper for any element (playbar OR video viewport)
-  const seekFromElementClientX = (el: HTMLElement | null, clientX: number) => {
-    if (!el || !videoRef.current) return
-    const dur = duration || videoRef.current.duration || 0
-    if (dur <= 0) return
-    const rect = el.getBoundingClientRect()
-    if (rect.width <= 0) return
-    const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
-    const seekTo = pos * dur
-    videoRef.current.currentTime = seekTo
-    setCurrentTime(seekTo)
+  const seekFromElementClientX = (el: HTMLElement | null, clientX: number, commitSw = true) => {
+    const seekTo = calcClientSeekTime(el, clientX)
+    if (seekTo === null) return
+    if (activeDecodeMode === 'sw-ffmpeg' && !commitSw) {
+      setScrubPreviewSec(seekTo)
+      return
+    }
+    setScrubPreviewSec(null)
+    seekVideoTo(seekTo, isPlaying || !videoRef.current?.paused)
   }
 
   const startScrubFromElement = (el: HTMLElement | null, e: React.MouseEvent) => {
     if (e.button !== 0 || !el) return
     setIsScrubbing(true)
-    seekFromElementClientX(el, e.clientX)
+    let latestClientX = e.clientX
+    seekFromElementClientX(el, e.clientX, false)
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
-      seekFromElementClientX(el, moveEvent.clientX)
+      latestClientX = moveEvent.clientX
+      seekFromElementClientX(el, moveEvent.clientX, false)
     }
 
-    const handleMouseUp = () => {
+    const handleMouseUp = (upEvent: MouseEvent) => {
       setIsScrubbing(false)
+      setScrubPreviewSec(null)
+      if (playbackStateRef.current.activeDecodeMode === 'sw-ffmpeg') {
+        const finalSec = calcClientSeekTime(el, upEvent.clientX ?? latestClientX)
+        if (finalSec !== null) {
+          seekVideoTo(finalSec, !videoRef.current?.paused || isPlaying)
+        }
+      }
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('mouseup', handleMouseUp)
     }
@@ -392,8 +632,8 @@ export const MediaPreview: React.FC = () => {
 
   const updateHoverSeekFromElement = (el: HTMLElement | null, clientX: number) => {
     if (!el || !videoRef.current || videoError) return
-    const dur = duration || videoRef.current.duration || 0
-    if (dur <= 0) return
+    const dur = effectiveDuration || videoRef.current.duration || 0
+    if (dur <= 0 || !Number.isFinite(dur)) return
     const rect = el.getBoundingClientRect()
     if (rect.width <= 0) return
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
@@ -434,6 +674,36 @@ export const MediaPreview: React.FC = () => {
       ? window.electronAPI.getMediaUrl(selectedFile.path)
       : `media://local/${encodeURI(selectedFile.path.replace(/\\/g, '/'))}`
 
+  let activeVideoSrc: string | undefined = mediaUrl
+  if (selectedFile.type === 'video') {
+    if (isProbing) {
+      activeVideoSrc = undefined
+    } else if (activeDecodeMode === 'sw-ffmpeg' && probeInfo?.streamUrl) {
+      try {
+        const u = new URL(probeInfo.streamUrl)
+        if (swStreamOffsetSec > 0.05) {
+          u.searchParams.set('start', swStreamOffsetSec.toFixed(3))
+        } else {
+          u.searchParams.delete('start')
+        }
+        if (swSeekVersion > 0) {
+          u.searchParams.set('_v', String(swSeekVersion))
+        }
+        activeVideoSrc = u.toString()
+      } catch {
+        activeVideoSrc = probeInfo.streamUrl
+      }
+    }
+  }
+
+  const useShaderCanvas = Boolean(
+    selectedFile.type === 'video' &&
+      !videoError &&
+      !isProbing &&
+      !shaderFailed &&
+      (probeInfo?.needsColorCorrection || activeDecodeMode === 'sw-ffmpeg')
+  )
+
   return (
     <div className="flex flex-col h-full bg-zinc-950 text-zinc-200 select-none overflow-hidden relative">
       {/* Top Header info */}
@@ -452,6 +722,51 @@ export const MediaPreview: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {selectedFile.type === 'video' && probeInfo && (
+            <button
+              type="button"
+              onClick={() => {
+                const nextMode: VideoDecodeMode =
+                  activeDecodeMode === 'hw-direct' ? 'sw-ffmpeg' : 'hw-direct'
+                if (nextMode === 'sw-ffmpeg' && !probeInfo.streamUrl) return
+                setFallbackTriggered(false)
+                setVideoError(null)
+                pendingAutoPlayRef.current = isPlaying
+                if (nextMode === 'sw-ffmpeg') {
+                  setSwStreamOffsetSec(effectiveCurrentTime)
+                  setCurrentTime(0)
+                  setSwSeekVersion((s) => s + 1)
+                }
+                setActiveDecodeMode(nextMode)
+                showHudBanner(
+                  nextMode === 'sw-ffmpeg'
+                    ? 'SW FFmpeg 디코딩 모드로 전환'
+                    : 'HW GPU 직접 디코딩 모드로 전환',
+                  1200
+                )
+              }}
+              title={`${probeInfo.reason} (클릭하여 HW/SW 수동 전환)`}
+              className={`focus-guard flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono transition ${
+                activeDecodeMode === 'sw-ffmpeg'
+                  ? 'bg-amber-950/60 border-amber-500/50 text-amber-200 hover:bg-amber-900/60'
+                  : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200 hover:bg-emerald-900/60'
+              }`}
+            >
+              {activeDecodeMode === 'sw-ffmpeg' ? (
+                <Cpu className="w-3 h-3 text-amber-400" />
+              ) : (
+                <Monitor className="w-3 h-3 text-emerald-400" />
+              )}
+              <span>
+                {activeDecodeMode === 'sw-ffmpeg' ? 'SW' : 'HW'} ·{' '}
+                {probeInfo.codecName.toUpperCase()}
+                {probeInfo.needsColorCorrection
+                  ? ` · ${probeInfo.targetColorStandard.toUpperCase()}`
+                  : ''}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => window.electronAPI?.openPath(selectedFile.path)}
@@ -547,22 +862,57 @@ export const MediaPreview: React.FC = () => {
                   <span>기본 동영상 플레이어로 열기</span>
                 </button>
               </div>
+            ) : isProbing ? (
+              <div className="flex flex-col items-center justify-center gap-2 text-zinc-400 text-xs">
+                <Film className="w-8 h-8 text-purple-400 animate-pulse" />
+                <span>코덱/색공간 분석 중...</span>
+              </div>
             ) : (
-              <video
-                ref={videoRef}
-                src={mediaUrl}
-                onError={() =>
-                  setVideoError(
-                    '이 동영상 코덱(HEVC/MKV 등)은 브라우저 내장 플레이어에서 직접 재생을 지원하지 않습니다.'
-                  )
-                }
-                onTimeUpdate={handleTimeUpdate}
-                onLoadedMetadata={handleLoadedMetadata}
-                onEnded={handleVideoEnded}
-                onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-                className="w-full h-full object-contain pointer-events-none"
-              />
+              <>
+                <video
+                  ref={videoRef}
+                  src={activeVideoSrc}
+                  crossOrigin="anonymous"
+                  onError={() => {
+                    if (
+                      activeDecodeMode === 'hw-direct' &&
+                      probeInfo?.streamUrl &&
+                      !fallbackTriggered
+                    ) {
+                      setFallbackTriggered(true)
+                      setActiveDecodeMode('sw-ffmpeg')
+                      setSwStreamOffsetSec(effectiveCurrentTime)
+                      setCurrentTime(0)
+                      pendingAutoPlayRef.current = true
+                      setSwSeekVersion((s) => s + 1)
+                      showHudBanner('HW 디코딩 불가 → SW FFmpeg 자동 전환', 1600)
+                      return
+                    }
+                    setVideoError(
+                      '이 동영상 코덱(HEVC/MKV 등)은 브라우저 내장 플레이어 및 SW 스트림에서 재생할 수 없습니다.'
+                    )
+                  }}
+                  onTimeUpdate={handleTimeUpdate}
+                  onLoadedMetadata={handleLoadedMetadata}
+                  onEnded={handleVideoEnded}
+                  onPlay={() => setIsPlaying(true)}
+                  onPause={() => setIsPlaying(false)}
+                  className={`w-full h-full object-contain pointer-events-none ${
+                    useShaderCanvas ? 'opacity-0' : ''
+                  }`}
+                />
+                {useShaderCanvas && (
+                  <div className="absolute inset-0 pointer-events-none">
+                    <VideoShaderCanvas
+                      videoRef={videoRef}
+                      colorStandard={probeInfo?.targetColorStandard || 'bt709'}
+                      needsCorrection={Boolean(probeInfo?.needsColorCorrection)}
+                      active={useShaderCanvas}
+                      onFallback={handleShaderFallback}
+                    />
+                  </div>
+                )}
+              </>
             )}
 
             {/* Visual Seek / Bookmark Indicator Banner */}
@@ -596,7 +946,7 @@ export const MediaPreview: React.FC = () => {
             className="focus-guard py-2 cursor-pointer group relative"
           >
             {/* Hover timestamp pill strictly above playbar */}
-            {hoverSeekInfo && duration > 0 && (
+            {hoverSeekInfo && effectiveDuration > 0 && (
               <div
                 style={{
                   left: `${Math.max(5, Math.min(95, hoverSeekInfo.ratio * 100))}%`
@@ -611,16 +961,21 @@ export const MediaPreview: React.FC = () => {
               {/* Progress filled bar */}
               <div
                 className="absolute left-0 top-0 bottom-0 bg-blue-500/80 rounded-full pointer-events-none"
-                style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
+                style={{
+                  width: `${effectiveDuration > 0 ? Math.min(100, (effectiveCurrentTime / effectiveDuration) * 100) : 0}%`
+                }}
               />
 
               {/* Slim Red Bookmark Markers on Playbar */}
-              {duration > 0 &&
+              {effectiveDuration > 0 &&
                 fileBookmarks.map((bm) => {
-                  const startPct = Math.max(0, Math.min(100, (bm.startTime / duration) * 100))
+                  const startPct = Math.max(
+                    0,
+                    Math.min(100, (bm.startTime / effectiveDuration) * 100)
+                  )
                   const hasRange = bm.endTime !== undefined && bm.endTime > bm.startTime
                   const endPct = hasRange
-                    ? Math.max(startPct, Math.min(100, (bm.endTime! / duration) * 100))
+                    ? Math.max(startPct, Math.min(100, (bm.endTime! / effectiveDuration) * 100))
                     : startPct
                   const isBmSelected =
                     selectedBookmark &&
@@ -679,24 +1034,24 @@ export const MediaPreview: React.FC = () => {
                 })}
 
               {/* Pending Range Preview */}
-              {duration > 0 && pendingRangeStart !== null && (
+              {effectiveDuration > 0 && pendingRangeStart !== null && (
                 <>
                   <div
                     style={{
-                      left: `${(Math.min(pendingRangeStart, currentTime) / duration) * 100}%`,
-                      width: `${(Math.abs(currentTime - pendingRangeStart) / duration) * 100}%`
+                      left: `${(Math.min(pendingRangeStart, effectiveCurrentTime) / effectiveDuration) * 100}%`,
+                      width: `${(Math.abs(effectiveCurrentTime - pendingRangeStart) / effectiveDuration) * 100}%`
                     }}
                     className="absolute top-0 bottom-0 bg-red-400/50 z-10 pointer-events-none"
                   />
                   <div
-                    style={{ left: `${(pendingRangeStart / duration) * 100}%` }}
+                    style={{ left: `${(pendingRangeStart / effectiveDuration) * 100}%` }}
                     className="absolute top-0 bottom-0 -translate-x-1/2 w-[2px] bg-red-300 animate-pulse z-20 pointer-events-none"
                   />
                 </>
               )}
 
               {/* Hover vertical hairline strictly inside playbar */}
-              {hoverSeekInfo && duration > 0 && (
+              {hoverSeekInfo && effectiveDuration > 0 && (
                 <div
                   style={{ left: `${hoverSeekInfo.ratio * 100}%` }}
                   className="absolute top-0 bottom-0 -translate-x-1/2 w-[1.5px] bg-white/80 pointer-events-none z-25"
@@ -706,7 +1061,9 @@ export const MediaPreview: React.FC = () => {
               {/* Scrubber thumb */}
               <div
                 className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white shadow-md border border-blue-500 opacity-0 group-hover:opacity-100 transition-opacity z-30 pointer-events-none"
-                style={{ left: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
+                style={{
+                  left: `${effectiveDuration > 0 ? Math.min(100, (effectiveCurrentTime / effectiveDuration) * 100) : 0}%`
+                }}
               />
             </div>
           </div>
@@ -727,7 +1084,7 @@ export const MediaPreview: React.FC = () => {
               </button>
 
               <span className="font-mono text-[11px] text-zinc-300">
-                {formatDuration(currentTime)} / {formatDuration(duration)}
+                {formatDuration(effectiveCurrentTime)} / {formatDuration(effectiveDuration)}
               </span>
             </div>
 
@@ -909,8 +1266,8 @@ export const MediaPreview: React.FC = () => {
             {imgNaturalSize.width} × {imgNaturalSize.height} px ({Math.round(zoomLevel * 100)}%)
           </span>
         )}
-        {selectedFile.type === 'video' && duration > 0 && (
-          <span>총 길이: {formatDuration(duration)}</span>
+        {selectedFile.type === 'video' && effectiveDuration > 0 && (
+          <span>총 길이: {formatDuration(effectiveDuration)}</span>
         )}
         <span>{selectedFile.extension?.toUpperCase() || selectedFile.type}</span>
       </div>

@@ -18,7 +18,9 @@ import {
   VideoBookmark,
   TempTrashItem,
   EmptyTrashResult,
-  CustomThumbnailEntry
+  CustomThumbnailEntry,
+  FolderLoadProgress,
+  VideoProbeInfo
 } from './types'
 
 export type CustomElectronAPI = {
@@ -103,17 +105,20 @@ export type CustomElectronAPI = {
     patch: { name?: string; color?: string; order?: number }
   ) => Promise<TagType | null>
   deleteTagType: (id: string) => Promise<boolean>
+  reorderTagTypes: (orderedIds: string[]) => Promise<TagType[]>
   createTag: (name: string, typeId: string, color?: string) => Promise<Tag>
   updateTag: (
     id: string,
     patch: { name?: string; typeId?: string; color?: string }
   ) => Promise<Tag | null>
   deleteTag: (id: string) => Promise<boolean>
+  reorderTags: (updates: { id: string; typeId: string; order: number }[]) => Promise<Tag[]>
   applyTagToFiles: (
     files: FileEntry[],
     tagId: string,
     action: 'add' | 'remove' | 'toggle'
   ) => Promise<{ actionPerformed: 'add' | 'remove'; updatedPaths: string[] }>
+  clearTagsFromFiles: (files: FileEntry[]) => Promise<string[]>
   saveTagSlots: (slots: Record<number, string | null>) => Promise<Record<number, string | null>>
   saveTagSlotPreset: (name: string, slots: Record<number, string | null>) => Promise<TagSlotPreset>
   deleteTagSlotPreset: (id: string) => Promise<boolean>
@@ -139,6 +144,11 @@ export type CustomElectronAPI = {
   restoreFromTempTrash: (filePaths: string[]) => Promise<TempTrashItem[]>
   restoreAllTempTrash: () => Promise<TempTrashItem[]>
   emptyTempTrash: () => Promise<EmptyTrashResult>
+
+  // v2.2 Hybrid video pipeline & event subscriptions
+  probeVideo: (filePath: string) => Promise<VideoProbeInfo>
+  onFolderLoadProgress: (cb: (progress: FolderLoadProgress) => void) => () => void
+  onDbRelinked: (cb: (payload: { relinkedCount: number; updatedPaths: string[] }) => void) => () => void
 
   // Media helper
   getMediaUrl: (filePath: string) => string
@@ -244,6 +254,8 @@ export const customApi: CustomElectronAPI = {
     patch: { name?: string; color?: string; order?: number }
   ): Promise<TagType | null> => ipcRenderer.invoke('tagType:update', id, patch),
   deleteTagType: (id: string): Promise<boolean> => ipcRenderer.invoke('tagType:delete', id),
+  reorderTagTypes: (orderedIds: string[]): Promise<TagType[]> =>
+    ipcRenderer.invoke('tagType:reorder', orderedIds),
   createTag: (name: string, typeId: string, color?: string): Promise<Tag> =>
     ipcRenderer.invoke('tag:create', name, typeId, color),
   updateTag: (
@@ -251,12 +263,16 @@ export const customApi: CustomElectronAPI = {
     patch: { name?: string; typeId?: string; color?: string }
   ): Promise<Tag | null> => ipcRenderer.invoke('tag:update', id, patch),
   deleteTag: (id: string): Promise<boolean> => ipcRenderer.invoke('tag:delete', id),
+  reorderTags: (updates: { id: string; typeId: string; order: number }[]): Promise<Tag[]> =>
+    ipcRenderer.invoke('tag:reorder', updates),
   applyTagToFiles: (
     files: FileEntry[],
     tagId: string,
     action: 'add' | 'remove' | 'toggle'
   ): Promise<{ actionPerformed: 'add' | 'remove'; updatedPaths: string[] }> =>
     ipcRenderer.invoke('tag:applyToFiles', files, tagId, action),
+  clearTagsFromFiles: (files: FileEntry[]): Promise<string[]> =>
+    ipcRenderer.invoke('tag:clearFromFiles', files),
   saveTagSlots: (slots: Record<number, string | null>): Promise<Record<number, string | null>> =>
     ipcRenderer.invoke('tag:saveSlots', slots),
   saveTagSlotPreset: (name: string, slots: Record<number, string | null>): Promise<TagSlotPreset> =>
@@ -295,6 +311,33 @@ export const customApi: CustomElectronAPI = {
     ipcRenderer.invoke('trash:restore', filePaths),
   restoreAllTempTrash: (): Promise<TempTrashItem[]> => ipcRenderer.invoke('trash:restoreAll'),
   emptyTempTrash: (): Promise<EmptyTrashResult> => ipcRenderer.invoke('trash:empty'),
+
+  // v2.2 Hybrid video pipeline & event subscriptions
+  probeVideo: (filePath: string): Promise<VideoProbeInfo> =>
+    ipcRenderer.invoke('video:probe', filePath),
+  onFolderLoadProgress: (cb: (progress: FolderLoadProgress) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: FolderLoadProgress) => {
+      cb(progress)
+    }
+    ipcRenderer.on('fs:loadProgress', listener)
+    return () => {
+      ipcRenderer.removeListener('fs:loadProgress', listener)
+    }
+  },
+  onDbRelinked: (
+    cb: (payload: { relinkedCount: number; updatedPaths: string[] }) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { relinkedCount: number; updatedPaths: string[] }
+    ) => {
+      cb(payload)
+    }
+    ipcRenderer.on('db:relinked', listener)
+    return () => {
+      ipcRenderer.removeListener('db:relinked', listener)
+    }
+  },
 
   // Media helper
   getMediaUrl: (filePath: string): string => {
