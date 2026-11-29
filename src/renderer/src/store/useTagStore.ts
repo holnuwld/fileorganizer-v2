@@ -149,7 +149,7 @@ interface TagStoreState extends TagDatabaseState {
   createTagType: (name: string, color: string, scope?: TagScope) => Promise<TagType | null>
   updateTagType: (
     id: string,
-    patch: { name?: string; color?: string; order?: number }
+    patch: { name?: string; color?: string; order?: number; showOnThumbnail?: boolean }
   ) => Promise<TagType | null>
   deleteTagType: (id: string) => Promise<boolean>
   reorderTagTypes: (orderedIds: string[]) => Promise<void>
@@ -427,8 +427,14 @@ export const useTagStore = create<TagStoreState>((set, get) => ({
     return created
   },
 
-  updateTagType: async (id: string, patch: { name?: string; color?: string; order?: number }) => {
+  updateTagType: async (
+    id: string,
+    patch: { name?: string; color?: string; order?: number; showOnThumbnail?: boolean }
+  ) => {
     if (typeof window === 'undefined' || !window.electronAPI?.updateTagType) return null
+    set((s) => ({
+      tagTypes: s.tagTypes.map((t) => (t.id === id ? { ...t, ...patch } : t))
+    }))
     const updated = await window.electronAPI.updateTagType(id, patch)
     await get().loadTagDb()
     return updated

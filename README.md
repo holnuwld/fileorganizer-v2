@@ -4,7 +4,12 @@
 
 ---
 
-## 🌟 v2.7.1 주요 기능 (What's New & Key Features)
+## 🌟 v2.7.2 주요 기능 (What's New & Key Features)
+
+### v2.7.2 신규 기능
+- **태그 타입 체크 시 썸네일 좌상단 줄바꿈 표시**:
+  - 태그 탐색창의 각 태그 타입 헤더에 체크박스를 추가하여, 체크한 태그 타입에 속한 적용 태그가 탐색기 썸네일 좌상단부터 표시됩니다.
+  - 각 태그 타입마다 줄바꿈되어 구분 표시되며, 북마크 배지와 겹치지 않도록 자동 배치됩니다.
 
 ### v2.7.1 수정 및 개선
 - **미리보기 화면 & 재생바 마우스 커서 썸네일 미리보기 안정화**:
@@ -139,11 +144,11 @@
 
 ## 📦 다운로드 (Download)
 
-설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.7.1-windows-x64.zip`)을 제공합니다:
+설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.7.2-windows-x64.zip`)을 제공합니다:
 
-👉 **[최신 릴리스 다운로드 (v2.7.1)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
+👉 **[최신 릴리스 다운로드 (v2.7.2)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
 
-1. 위 링크에서 `fast-media-organizer-v2.7.1-windows-x64.zip`을 다운로드합니다.
+1. 위 링크에서 `fast-media-organizer-v2.7.2-windows-x64.zip`을 다운로드합니다.
 2. 압축을 풀고 `fast-media-organizer.exe`를 실행하면 바로 사용할 수 있습니다.
 
 ---

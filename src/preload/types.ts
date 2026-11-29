@@ -62,6 +62,7 @@ export type TagType = {
   color: string
   order: number
   scope?: TagScope
+  showOnThumbnail?: boolean
 }
 
 export type Tag = {

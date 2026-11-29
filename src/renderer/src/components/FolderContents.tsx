@@ -31,7 +31,7 @@ import {
 import { useExplorerStore, SortColumn, getEntrySelectionKey } from '../store/useExplorerStore'
 import { useTagStore, normalizePathKey } from '../store/useTagStore'
 import { useSettingsStore } from '../store/useSettingsStore'
-import { FileEntry } from '../types'
+import { FileEntry, TagType, Tag } from '../types'
 
 import { VideoThumbnail } from './VideoThumbnail'
 
@@ -1336,6 +1336,23 @@ export const FolderContents: React.FC = () => {
                   ? window.electronAPI.getMediaUrl(file.path)
                   : `media://local/${encodeURI(file.path.replace(/\\/g, '/'))}`
               const entryTagList = getEntryTagObjects(file)
+              const checkedTagRows: { type: TagType; tags: Tag[] }[] = []
+              const rowByTypeId = new Map<string, { type: TagType; tags: Tag[] }>()
+              const remainingDotTags: Tag[] = []
+              for (const tag of entryTagList) {
+                const tt = typeMap.get(tag.typeId)
+                if (tt?.showOnThumbnail) {
+                  let row = rowByTypeId.get(tt.id)
+                  if (!row) {
+                    row = { type: tt, tags: [] }
+                    rowByTypeId.set(tt.id, row)
+                    checkedTagRows.push(row)
+                  }
+                  row.tags.push(tag)
+                } else {
+                  remainingDotTags.push(tag)
+                }
+              }
               const bmCount = file.bookmarkId ? 0 : getFileBookmarkCount(file.path)
 
               return (
@@ -1393,11 +1410,46 @@ export const FolderContents: React.FC = () => {
                       <FileIcon className="w-8 h-8 text-zinc-500" />
                     )}
 
+                    {/* Checked TagTypes overlay: top-left, one line per TagType */}
+                    {checkedTagRows.length > 0 && (
+                      <div
+                        className={`absolute top-1 left-1 ${
+                          remainingDotTags.length > 0 ? 'right-9' : 'right-1'
+                        } flex flex-col items-start gap-0.5 pointer-events-none z-10 overflow-hidden max-h-[calc(100%-1.5rem)]`}
+                      >
+                        {checkedTagRows.map(({ type: tt, tags: rowTags }) => (
+                          <div key={tt.id} className="flex flex-wrap items-center gap-0.5 max-w-full">
+                            {rowTags.map((tag) => {
+                              const tColor = tag.color || tt.color || '#3b82f6'
+                              return (
+                                <span
+                                  key={tag.id}
+                                  style={{
+                                    borderColor: `${tColor}cc`,
+                                    backgroundColor: 'rgba(9, 9, 11, 0.82)'
+                                  }}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] leading-tight font-medium text-zinc-100 shadow max-w-full"
+                                >
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: tColor }}
+                                  />
+                                  <span className="truncate">{tag.name}</span>
+                                </span>
+                              )
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {/* Bookmark time badge OR count badge */}
                     {file.bookmarkId ? (
                       <span
                         title={`북마크 구간: ${getBookmarkRangeText(file)}`}
-                        className="absolute top-1 left-1 inline-flex items-center gap-0.5 bg-red-950/90 border border-red-500/60 px-1.5 py-0.5 rounded text-[9px] font-mono text-red-200"
+                        className={`absolute ${
+                          checkedTagRows.length > 0 ? 'bottom-1' : 'top-1'
+                        } left-1 inline-flex items-center gap-0.5 bg-red-950/90 border border-red-500/60 px-1.5 py-0.5 rounded text-[9px] font-mono text-red-200 z-10`}
                       >
                         <Star className="w-2.5 h-2.5 fill-red-400 text-red-400" />
                         <span>{getBookmarkRangeText(file)}</span>
@@ -1406,7 +1458,9 @@ export const FolderContents: React.FC = () => {
                       bmCount > 0 && (
                         <span
                           title={`동영상 북마크 ${bmCount}개`}
-                          className="absolute top-1 left-1 inline-flex items-center gap-0.5 bg-black/80 border border-amber-500/50 px-1 py-0.5 rounded text-[9px] font-mono text-amber-300"
+                          className={`absolute ${
+                            checkedTagRows.length > 0 ? 'bottom-1' : 'top-1'
+                          } left-1 inline-flex items-center gap-0.5 bg-black/80 border border-amber-500/50 px-1 py-0.5 rounded text-[9px] font-mono text-amber-300 z-10`}
                         >
                           <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
                           <span>{bmCount}</span>
@@ -1414,10 +1468,10 @@ export const FolderContents: React.FC = () => {
                       )
                     )}
 
-                    {/* Tag dots overlay */}
-                    {entryTagList.length > 0 && (
-                      <div className="absolute top-1 right-1 flex items-center gap-0.5 bg-black/75 px-1 py-0.5 rounded">
-                        {entryTagList.slice(0, 3).map((tag) => {
+                    {/* Tag dots overlay (for unchecked TagTypes) */}
+                    {remainingDotTags.length > 0 && (
+                      <div className="absolute top-1 right-1 flex items-center gap-0.5 bg-black/75 px-1 py-0.5 rounded z-10">
+                        {remainingDotTags.slice(0, 3).map((tag) => {
                           const tColor = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
                           return (
                             <span
@@ -1428,9 +1482,9 @@ export const FolderContents: React.FC = () => {
                             />
                           )
                         })}
-                        {entryTagList.length > 3 && (
+                        {remainingDotTags.length > 3 && (
                           <span className="text-[9px] text-zinc-300 font-mono">
-                            +{entryTagList.length - 3}
+                            +{remainingDotTags.length - 3}
                           </span>
                         )}
                       </div>

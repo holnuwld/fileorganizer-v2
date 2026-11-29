@@ -418,7 +418,7 @@ export function registerIpcHandlers(): void {
     async (
       _event,
       id: string,
-      patch: { name?: string; color?: string; order?: number }
+      patch: { name?: string; color?: string; order?: number; showOnThumbnail?: boolean }
     ): Promise<TagType | null> => {
       return tagDbService.updateTagType(id, patch)
     }

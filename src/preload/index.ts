@@ -104,7 +104,7 @@ export type CustomElectronAPI = {
   createTagType: (name: string, color: string, scope?: TagScope) => Promise<TagType>
   updateTagType: (
     id: string,
-    patch: { name?: string; color?: string; order?: number }
+    patch: { name?: string; color?: string; order?: number; showOnThumbnail?: boolean }
   ) => Promise<TagType | null>
   deleteTagType: (id: string) => Promise<boolean>
   reorderTagTypes: (orderedIds: string[]) => Promise<TagType[]>

@@ -2210,6 +2210,50 @@ app.whenReady().then(async () => {
     assert.ok(settingsSrc.includes('videoMuted: clamped === 0'))
   })
 
+  await test('5.30 TagType showOnThumbnail checkbox persistence & thumbnail top-left row rendering checks', async () => {
+    const thumbType = tagDbService.createTagType('ThumbOverlayType', '#10b981', 'file')
+    assert.ok(!thumbType.showOnThumbnail)
+
+    const enabled = await ipcRendererMock.invoke('tagType:update', thumbType.id, {
+      showOnThumbnail: true
+    })
+    assert.strictEqual(enabled.showOnThumbnail, true)
+
+    // Verify cold-start persistence from disk
+    const fresh = new TagDbService()
+    fresh.setDbPath(TEST_V2_DB_PATH)
+    const reloaded = fresh.getState().tagTypes.find((t) => t.id === thumbType.id)
+    assert.ok(reloaded)
+    assert.strictEqual(reloaded.showOnThumbnail, true)
+
+    const disabled = await ipcRendererMock.invoke('tagType:update', thumbType.id, {
+      showOnThumbnail: false
+    })
+    assert.strictEqual(disabled.showOnThumbnail, false)
+
+    // Regression checks for TagPanel checkbox and FolderContents top-left per-type row layout
+    const tagPanelSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'TagPanel.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      tagPanelSrc.includes('checked={Boolean(tagType.showOnThumbnail)}') &&
+        tagPanelSrc.includes('updateTagType(tagType.id, { showOnThumbnail: e.target.checked })'),
+      'TagPanel must render a checkbox toggling TagType.showOnThumbnail'
+    )
+
+    const folderContentsSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'FolderContents.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      folderContentsSrc.includes('checkedTagRows') &&
+        folderContentsSrc.includes('flex-col items-start') &&
+        folderContentsSrc.includes('checkedTagRows.map(({ type: tt, tags: rowTags })'),
+      'FolderContents must render checked TagTypes at thumbnail top-left with one line per TagType'
+    )
+  })
+
   // Cleanup test artifacts
   try {
     fs.rmSync(TEST_ROOT, { recursive: true, force: true })

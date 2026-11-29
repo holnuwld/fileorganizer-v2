@@ -497,7 +497,7 @@ export class TagDbService {
 
   public updateTagType(
     id: string,
-    patch: { name?: string; color?: string; order?: number }
+    patch: { name?: string; color?: string; order?: number; showOnThumbnail?: boolean }
   ): TagType | null {
     const db = this.loadDb()
     const existing = db.tagTypes.find((t) => t.id === id)
@@ -507,7 +507,10 @@ export class TagDbService {
       ...existing,
       ...(patch.name !== undefined ? { name: patch.name.trim() || existing.name } : {}),
       ...(patch.color !== undefined ? { color: patch.color } : {}),
-      ...(patch.order !== undefined ? { order: patch.order } : {})
+      ...(patch.order !== undefined ? { order: patch.order } : {}),
+      ...(patch.showOnThumbnail !== undefined
+        ? { showOnThumbnail: Boolean(patch.showOnThumbnail) }
+        : {})
     }
     this.saveDb({
       ...db,

@@ -681,6 +681,20 @@ export const TagPanel: React.FC = () => {
                   >
                     <GripVertical className="w-3 h-3 text-zinc-600 hover:text-zinc-300 cursor-grab" />
                   </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(tagType.showOnThumbnail)}
+                    onChange={(e) => {
+                      e.stopPropagation()
+                      void updateTagType(tagType.id, { showOnThumbnail: e.target.checked })
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    title="체크 시 이 태그 타입의 태그를 썸네일 좌상단에 표시"
+                    className={`mr-1.5 rounded bg-zinc-950 border-zinc-600 focus:ring-0 cursor-pointer shrink-0 ${
+                      tagPanelTab === 'bookmark' ? 'text-red-500' : 'text-blue-500'
+                    }`}
+                  />
                   <button
                     type="button"
                     onClick={() => toggleTypeCollapse(tagType.id)}
