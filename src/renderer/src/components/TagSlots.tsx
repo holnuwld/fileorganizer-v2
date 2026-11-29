@@ -26,6 +26,7 @@ export const TagSlots: React.FC = () => {
     tags,
     fileTags,
     bookmarks,
+    tagPanelTab,
     selectedBookmark,
     setSelectedBookmark,
     tagSlots,
@@ -35,18 +36,22 @@ export const TagSlots: React.FC = () => {
     removeTagSlot,
     applyTagToFiles,
     cycleTagTypeOnFiles,
+    applyTagToBookmark,
+    cycleTagTypeOnBookmark,
     applyTagSlotToSelectedFiles,
     saveTagSlotPreset,
     applyTagSlotPreset,
     deleteTagSlotPreset,
     createTag,
-    getTagsForFile
+    getTagsForFile,
+    showToast
   } = useTagStore()
 
   const { selectedFile } = useExplorerStore()
 
   const [dragOverSlot, setDragOverSlot] = useState<number | null>(null)
   const [pickerSlotId, setPickerSlotId] = useState<number | null>(null)
+  const [pickerScope, setPickerScope] = useState<'file' | 'bookmark'>('file')
   const [quickTagName, setQuickTagName] = useState('')
   const [quickTagTypeId, setQuickTagTypeId] = useState<string>('')
   const pickerRef = useRef<HTMLDivElement>(null)
@@ -77,11 +82,19 @@ export const TagSlots: React.FC = () => {
     return new Set(getTagsForFile(selectedFile.path).map((t) => t.id))
   }, [activeBookmarkObj, selectedFile, getTagsForFile, tags, fileTags, bookmarks])
 
+  const pickerSortedTypes = useMemo(
+    () => sortedTypes.filter((t) => (t.scope || 'file') === pickerScope),
+    [sortedTypes, pickerScope]
+  )
+
   useEffect(() => {
-    if (!quickTagTypeId && sortedTypes.length > 0) {
-      setQuickTagTypeId(sortedTypes[0].id)
+    if (
+      pickerSortedTypes.length > 0 &&
+      !pickerSortedTypes.some((t) => t.id === quickTagTypeId)
+    ) {
+      setQuickTagTypeId(pickerSortedTypes[0].id)
     }
-  }, [sortedTypes, quickTagTypeId])
+  }, [pickerSortedTypes, quickTagTypeId])
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -123,6 +136,27 @@ export const TagSlots: React.FC = () => {
     if (!assignedValue) return
     const assignedTypeId = parseTagTypeSlotId(assignedValue)
 
+    const bookmarkData = e.dataTransfer.getData('application/x-fmo-bookmark')
+    if (bookmarkData) {
+      try {
+        const parsed = JSON.parse(bookmarkData)
+        if (parsed?.filePath && parsed?.bookmarkId) {
+          if (assignedTypeId) {
+            await cycleTagTypeOnBookmark(parsed.filePath, parsed.bookmarkId, assignedTypeId)
+          } else {
+            await applyTagToBookmark(parsed.filePath, parsed.bookmarkId, assignedValue, 'add')
+            const tagObj = tagMap.get(assignedValue)
+            if (tagObj) {
+              showToast(`북마크에 '${tagObj.name}' 태그를 적용했습니다.`)
+            }
+          }
+          return
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     const jsonData = e.dataTransfer.getData('application/json')
     if (jsonData) {
       try {
@@ -158,8 +192,11 @@ export const TagSlots: React.FC = () => {
   const handleQuickCreateAndAssign = async (slotId: number) => {
     const trimmed = quickTagName.trim()
     if (!trimmed) return
-    const typeId = quickTagTypeId || sortedTypes[0]?.id || 'type-general'
-    const created = await createTag(trimmed, typeId)
+    const typeId =
+      quickTagTypeId ||
+      pickerSortedTypes[0]?.id ||
+      (pickerScope === 'bookmark' ? 'btype-scene' : 'type-general')
+    const created = await createTag(trimmed, typeId, undefined, pickerScope)
     if (created) {
       await setTagSlot(slotId, created.id)
       setQuickTagName('')
@@ -216,13 +253,23 @@ export const TagSlots: React.FC = () => {
           if (isAssigned) {
             applyTagSlotToSelectedFiles(slotId, false)
           } else {
-            setPickerSlotId(pickerSlotId === slotId ? null : slotId)
+            if (pickerSlotId === slotId) {
+              setPickerSlotId(null)
+            } else {
+              setPickerScope(activeBookmarkObj ? 'bookmark' : tagPanelTab)
+              setPickerSlotId(slotId)
+            }
           }
         }}
         onContextMenu={(e) => {
           e.preventDefault()
           e.stopPropagation()
-          setPickerSlotId(pickerSlotId === slotId ? null : slotId)
+          if (pickerSlotId === slotId) {
+            setPickerSlotId(null)
+          } else {
+            setPickerScope(activeBookmarkObj ? 'bookmark' : tagPanelTab)
+            setPickerSlotId(slotId)
+          }
         }}
         title={
           slotType
@@ -231,9 +278,9 @@ export const TagSlots: React.FC = () => {
               }\n단축키: ${hotkeyGuide}\n좌클릭: 다음 태그로 전환 / 우클릭: 변경`
             : tag
               ? `태그 슬롯 ${slotId}: [${tagType?.name || '태그'}] ${tag.name}\n단축키: ${hotkeyGuide}\n좌클릭: 선택 대상에 태그 토글 / 우클릭: 태그 변경`
-              : `태그 슬롯 ${slotId} (비어 있음)\n단축키: ${hotkeyGuide}\n클릭하여 태그/타입 지정 또는 좌측 태그·타입 드래그`
+              : `태그 슬롯 ${slotId} (비어 있음)\n단축키: ${hotkeyGuide}\n클릭하여 태그/타입 지정 또는 우측 태그·타입 드래그`
         }
-        className={`relative group flex items-center px-1.5 py-1 rounded-lg border transition-all duration-150 cursor-pointer h-[38px] select-none ${
+        className={`relative group flex items-center px-1 py-1 rounded-lg border transition-all duration-150 cursor-pointer min-h-[38px] select-none ${
           isHighlighted
             ? highlightAction === 'add'
               ? 'animate-slot-tag border-emerald-500 bg-emerald-950/50 text-emerald-200'
@@ -247,10 +294,10 @@ export const TagSlots: React.FC = () => {
                 : 'border-dashed border-zinc-800/90 hover:border-zinc-700 bg-zinc-950/80 hover:bg-zinc-900/40 text-zinc-600'
         }`}
       >
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+        <div className="flex items-center gap-1 min-w-0 flex-1">
           <span
             style={isAssigned ? { borderColor: `${color}66`, color } : undefined}
-            className={`px-1 py-0 rounded text-[10px] font-bold flex items-center justify-center font-mono shrink-0 border ${
+            className={`px-0.5 py-0.5 rounded text-[9px] leading-none font-bold flex items-center justify-center font-mono shrink-0 border ${
               isAssigned ? 'bg-zinc-950/90' : 'bg-zinc-900 text-zinc-600 border-zinc-800'
             }`}
           >
@@ -260,14 +307,14 @@ export const TagSlots: React.FC = () => {
           <div className="min-w-0 flex-1">
             {slotType ? (
               <div className="flex flex-col leading-tight min-w-0">
-                <div className="flex items-center gap-1 min-w-0">
-                  <Repeat className="w-2.5 h-2.5 shrink-0" style={{ color }} />
-                  <span className="truncate text-[10px] font-medium text-zinc-400">
+                <div className="flex items-center gap-0.5 min-w-0">
+                  <Repeat className="w-2 h-2 shrink-0" style={{ color }} />
+                  <span className="text-[9px] leading-[1.1] font-medium text-zinc-400 whitespace-normal break-words">
                     {slotType.name}
                   </span>
-                  {hasTagOnSelected && <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />}
+                  {hasTagOnSelected && <Check className="w-2 h-2 text-emerald-400 shrink-0" />}
                 </div>
-                <span className="truncate text-[11px] font-semibold text-zinc-100">
+                <span className="text-[10px] leading-[1.15] font-semibold text-zinc-100 whitespace-normal break-words">
                   {activeCycleTag
                     ? activeCycleTag.name
                     : typeCycleTags.length > 0
@@ -281,13 +328,13 @@ export const TagSlots: React.FC = () => {
                   className="w-1.5 h-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: color }}
                 />
-                <span className="truncate text-[11px] font-medium leading-tight text-zinc-100">
+                <span className="text-[10px] font-medium leading-[1.15] text-zinc-100 whitespace-normal break-words">
                   {tag.name}
                 </span>
-                {hasTagOnSelected && <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />}
+                {hasTagOnSelected && <Check className="w-2 h-2 text-emerald-400 shrink-0" />}
               </div>
             ) : (
-              <span className="text-[11px] text-zinc-500 truncate block">+ 지정</span>
+              <span className="text-[10px] text-zinc-500 block">+ 지정</span>
             )}
           </div>
         </div>
@@ -346,10 +393,36 @@ export const TagSlots: React.FC = () => {
               </button>
             </div>
 
+            {/* Scope Toggle: File vs Bookmark Tags */}
+            <div className="grid grid-cols-2 gap-1 bg-zinc-950 p-0.5 rounded-lg border border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setPickerScope('file')}
+                className={`py-1 rounded text-[10px] font-semibold transition ${
+                  pickerScope === 'file'
+                    ? 'bg-blue-600/30 text-blue-200 border border-blue-500/40'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                파일 태그
+              </button>
+              <button
+                type="button"
+                onClick={() => setPickerScope('bookmark')}
+                className={`py-1 rounded text-[10px] font-semibold transition ${
+                  pickerScope === 'bookmark'
+                    ? 'bg-red-600/30 text-red-200 border border-red-500/40'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                북마크 태그
+              </button>
+            </div>
+
             <div className="max-h-48 overflow-y-auto space-y-2 pr-0.5">
-              {sortedTypes.map((type) => {
+              {pickerSortedTypes.map((type) => {
                 const list = tags
-                  .filter((t) => t.typeId === type.id)
+                  .filter((t) => t.typeId === type.id && (t.scope || 'file') === pickerScope)
                   .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
                 const typeSlotVal = toTagTypeSlotValue(type.id)
                 const isTypeAssigned = slotValue === typeSlotVal
@@ -419,7 +492,7 @@ export const TagSlots: React.FC = () => {
                   onChange={(e) => setQuickTagTypeId(e.target.value)}
                   className="bg-zinc-950 border border-zinc-700 rounded px-1.5 py-1 text-[11px] text-zinc-200 outline-none max-w-[85px]"
                 >
-                  {sortedTypes.map((type) => (
+                  {pickerSortedTypes.map((type) => (
                     <option key={type.id} value={type.id}>
                       {type.name}
                     </option>

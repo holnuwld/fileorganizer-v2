@@ -358,41 +358,82 @@ export const MediaPreview: React.FC = () => {
     }
   }, [activePlaybackRange?.triggerId, activeDecodeMode, selectedFile])
 
+  const triggerBookmarkNew = async () => {
+    if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
+    const cur = playbackStateRef.current.effectiveCurrentTime || 0
+    setPendingRange(null)
+    const created = await addBookmark(selectedFile.path, { startTime: cur })
+    if (created) {
+      setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: created.id })
+    }
+    showHudBanner(`새 북마크: ${formatDuration(cur)} (B: 시작 / N: 종료)`, 1400)
+  }
+
   const triggerBookmarkStart = async () => {
     if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
     const cur = playbackStateRef.current.effectiveCurrentTime || 0
-    const pending = pendingRangeStartRef.current
-    if (pending === null) {
-      setPendingRange(cur)
-      showHudBanner(`북마크 시작: ${formatDuration(cur)} (N: 종료 / B: 위치만 저장)`, 1600)
-    } else {
-      await addBookmark(selectedFile.path, { startTime: pending })
-      setPendingRange(null)
-      showHudBanner(`북마크 저장: ${formatDuration(pending)}`, 1200)
+    const tagState = useTagStore.getState()
+    const selBm = tagState.selectedBookmark
+    if (selBm && normalizePathKey(selBm.filePath) === normalizePathKey(selectedFile.path)) {
+      const bmList = tagState.bookmarks[normalizePathKey(selectedFile.path)] || []
+      const existing = bmList.find((b) => b.id === selBm.bookmarkId)
+      if (existing) {
+        const patch =
+          existing.endTime !== undefined && cur > existing.endTime
+            ? { startTime: cur, endTime: null }
+            : { startTime: cur }
+        await updateBookmark(selectedFile.path, existing.id, patch)
+        setPendingRange(null)
+        showHudBanner(`시작 위치 수정: ${formatDuration(cur)}`, 1200)
+        return
+      }
     }
+
+    setPendingRange(null)
+    const created = await addBookmark(selectedFile.path, { startTime: cur })
+    if (created) {
+      setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: created.id })
+    }
+    showHudBanner(`북마크 시작: ${formatDuration(cur)} (N: 종료 / V: 새 북마크)`, 1500)
   }
 
   const triggerBookmarkEnd = async () => {
     if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
     const cur = playbackStateRef.current.effectiveCurrentTime || 0
+    const tagState = useTagStore.getState()
+    const selBm = tagState.selectedBookmark
+    if (selBm && normalizePathKey(selBm.filePath) === normalizePathKey(selectedFile.path)) {
+      const bmList = tagState.bookmarks[normalizePathKey(selectedFile.path)] || []
+      const existing = bmList.find((b) => b.id === selBm.bookmarkId)
+      if (existing) {
+        if (cur < existing.startTime) {
+          await updateBookmark(selectedFile.path, existing.id, {
+            startTime: cur,
+            endTime: existing.startTime
+          })
+          showHudBanner(`구간 북마크: ${formatDuration(cur)} ~ ${formatDuration(existing.startTime)}`, 1400)
+        } else {
+          await updateBookmark(selectedFile.path, existing.id, { endTime: cur })
+          showHudBanner(`구간 북마크: ${formatDuration(existing.startTime)} ~ ${formatDuration(cur)}`, 1400)
+        }
+        return
+      }
+    }
+
     const pending = pendingRangeStartRef.current
     if (pending !== null) {
       const start = Math.min(pending, cur)
       const end = Math.max(pending, cur)
-      await addBookmark(selectedFile.path, { startTime: start, endTime: end })
+      const created = await addBookmark(selectedFile.path, { startTime: start, endTime: end })
       setPendingRange(null)
+      if (created) {
+        setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: created.id })
+      }
       showHudBanner(`구간 북마크: ${formatDuration(start)} ~ ${formatDuration(end)}`, 1400)
       return
     }
 
-    const selBm = useTagStore.getState().selectedBookmark
-    if (selBm && normalizePathKey(selBm.filePath) === normalizePathKey(selectedFile.path)) {
-      await updateBookmark(selectedFile.path, selBm.bookmarkId, { endTime: cur })
-      showHudBanner(`구간 종료 업데이트: ${formatDuration(cur)}`, 1200)
-      return
-    }
-
-    showHudBanner('먼저 B 키로 북마크 시작을 지정하세요', 1200)
+    showHudBanner('먼저 V 또는 B 키로 북마크를 선택/추가하세요', 1200)
   }
 
   const triggerCaptureThumbnail = async () => {
@@ -426,8 +467,12 @@ export const MediaPreview: React.FC = () => {
   // Custom event listener for keyboard router commands
   useEffect(() => {
     const handleMediaCommand = (e: Event) => {
-      const customEvent = e as CustomEvent<{ action: string; seconds?: number }>
-      const { action, seconds } = customEvent.detail
+      const customEvent = e as CustomEvent<{
+        action: string
+        seconds?: number
+        frames?: number
+      }>
+      const { action, seconds, frames } = customEvent.detail
 
       if (!videoRef.current || selectedFile?.type !== 'video') return
 
@@ -448,6 +493,24 @@ export const MediaPreview: React.FC = () => {
 
         const sign = seconds > 0 ? `+${seconds}s` : `${seconds}s`
         showHudBanner(sign, 850)
+      } else if (action === 'seekFrame' && typeof frames === 'number') {
+        const v = videoRef.current
+        if (!v.paused) {
+          v.pause()
+          setIsPlaying(false)
+        }
+        const fps = playbackStateRef.current.probeInfo?.fps
+        const frameDur = fps && fps > 0 && fps <= 240 ? 1 / fps : 1 / 30
+        const baseCur = playbackStateRef.current.effectiveCurrentTime
+        const dur = playbackStateRef.current.effectiveDuration || v.duration || 0
+        const delta = frames * frameDur
+        const newTime = Math.max(0, dur > 0 ? Math.min(dur, baseCur + delta) : baseCur + delta)
+        seekVideoTo(newTime, false)
+
+        const sign = frames > 0 ? `+${frames}f` : `${frames}f`
+        showHudBanner(sign, 850)
+      } else if (action === 'bookmarkNew') {
+        void triggerBookmarkNew()
       } else if (action === 'bookmarkStart') {
         void triggerBookmarkStart()
       } else if (action === 'bookmarkEnd') {
@@ -656,7 +719,13 @@ export const MediaPreview: React.FC = () => {
             <span className="text-emerald-400 font-mono">Ctrl + 1 ~ 9</span> : 태그 추가 후 다음 / 파일 복사
           </div>
           <div>
-            <span className="text-red-400 font-mono">B / N</span> : 북마크 시작(B) / 종료(N) (B×2: 위치만)
+            <span className="text-red-400 font-mono">V / B / N</span> : 새 북마크(V) / 시작(B) / 종료(N)
+          </div>
+          <div>
+            <span className="text-sky-400 font-mono">← → / , .</span> : 영상 탐색(±5초) / 프레임 이동
+          </div>
+          <div>
+            <span className="text-zinc-300 font-mono">Ctrl + 방향키</span> : 탐색기 파일 이동
           </div>
           <div>
             <span className="text-amber-400 font-mono">T</span> : 현재 화면으로 동영상 썸네일 교체
@@ -1101,12 +1170,18 @@ export const MediaPreview: React.FC = () => {
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                onClick={triggerBookmarkNew}
+                title="현재 위치에 새 북마크 생성 후 선택 (V)"
+                className="focus-guard flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-[11px] text-red-300 transition"
+              >
+                <Star className="w-3 h-3 fill-red-400 text-red-400" />
+                <span>새 북마크 (V)</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={triggerBookmarkStart}
-                title={
-                  pendingRangeStart !== null
-                    ? '다시 누르면 시작 위치만 북마크로 저장 (B)'
-                    : '북마크 시작 위치 지정 (B)'
-                }
+                title="선택된 북마크 시작 위치 변경 또는 새 북마크 시작 지정 (B)"
                 className={`focus-guard flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] transition ${
                   pendingRangeStart !== null
                     ? 'bg-red-500/20 border-red-400 text-red-200 animate-pulse'
@@ -1114,17 +1189,13 @@ export const MediaPreview: React.FC = () => {
                 }`}
               >
                 <Bookmark className="w-3 h-3" />
-                <span>
-                  {pendingRangeStart !== null
-                    ? `시작 ${formatDuration(pendingRangeStart)} (B)`
-                    : '시작 (B)'}
-                </span>
+                <span>시작 (B)</span>
               </button>
 
               <button
                 type="button"
                 onClick={triggerBookmarkEnd}
-                title="현재 위치를 북마크 종료 구간으로 저장 (N)"
+                title="선택된 북마크 종료 위치 지정 (N)"
                 className="focus-guard flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] text-zinc-200 transition"
               >
                 <span>종료 (N)</span>
@@ -1196,7 +1267,17 @@ export const MediaPreview: React.FC = () => {
                   return (
                     <div
                       key={bm.id}
-                      className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono shrink-0 transition ${
+                      draggable
+                      onDragStart={(e) => {
+                        e.stopPropagation()
+                        e.dataTransfer.setData(
+                          'application/x-fmo-bookmark',
+                          JSON.stringify({ filePath: selectedFile.path, bookmarkId: bm.id })
+                        )
+                        e.dataTransfer.effectAllowed = 'copy'
+                      }}
+                      title="드래그하여 북마크 태그/슬롯에 적용 · 클릭하여 선택 및 이동 (선택 후 B/N: 구간 재설정, 숫자키: 태그)"
+                      className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono shrink-0 transition cursor-grab active:cursor-grabbing ${
                         isBmSelected
                           ? 'bg-red-950/60 border-red-400 text-white ring-1 ring-red-400/50'
                           : 'bg-zinc-950 border-red-500/40 text-red-200 hover:border-red-400'
@@ -1212,7 +1293,6 @@ export const MediaPreview: React.FC = () => {
                           )
                           jumpToTime(bm.startTime)
                         }}
-                        title="클릭하여 북마크 위치로 이동 및 태그 대상 선택 (선택 후 숫자키로 북마크 태그 입력)"
                         className="focus-guard flex items-center gap-1 hover:text-white transition"
                       >
                         <Star className="w-2.5 h-2.5 fill-red-500 text-red-500" />

@@ -35,6 +35,10 @@ export function eventToKeyString(e: KeyboardEvent): string {
 
   if (key === ' ') {
     key = 'Space'
+  } else if (e.code === 'Comma') {
+    key = ','
+  } else if (e.code === 'Period') {
+    key = '.'
   } else if (/^Digit([0-9])$/.test(e.code)) {
     key = e.code.replace('Digit', '')
   } else if (/^Numpad([0-9])$/.test(e.code)) {
@@ -143,7 +147,19 @@ export function useKeyboardRouter() {
         return
       }
 
-      // 2-4. Video Bookmark Start / End (Default: B / N)
+      // 2-4. Video Bookmark New / Start / End (Default: V / B / N)
+      if (matchesBinding(e, hotkeys.bookmarkNew || 'V')) {
+        e.preventDefault()
+        if (!e.repeat) {
+          window.dispatchEvent(
+            new CustomEvent('media-command', {
+              detail: { action: 'bookmarkNew' }
+            })
+          )
+        }
+        return
+      }
+
       if (matchesBinding(e, hotkeys.bookmark || 'B')) {
         e.preventDefault()
         if (!e.repeat) {
@@ -267,8 +283,8 @@ export function useKeyboardRouter() {
         return
       }
 
-      // 4-1. Assign Folder to Next Empty Slot (Default: Ctrl+ArrowUp)
-      if (matchesBinding(e, hotkeys.assignNextSlot || 'Ctrl+ArrowUp')) {
+      // 4-1. Assign Folder to Next Empty Slot (Default: Ctrl+Shift+ArrowUp)
+      if (matchesBinding(e, hotkeys.assignNextSlot || 'Ctrl+Shift+ArrowUp')) {
         e.preventDefault()
         explorer.assignSelectedFolderToNextEmptySlot()
         return
@@ -373,14 +389,36 @@ export function useKeyboardRouter() {
         }
       }
 
-      // 9. Customizable Video Seek hotkeys
+      // 9. Customizable 5-Tier Video Seek hotkeys (Frame + 4 Time Tiers)
+      const frameStep = Math.max(1, settings.seekFrames || 1)
+      if (matchesBinding(e, hotkeys.seekBackFrame || ',')) {
+        e.preventDefault()
+        window.dispatchEvent(
+          new CustomEvent('media-command', {
+            detail: { action: 'seekFrame', frames: -frameStep }
+          })
+        )
+        return
+      }
+      if (matchesBinding(e, hotkeys.seekForwardFrame || '.')) {
+        e.preventDefault()
+        window.dispatchEvent(
+          new CustomEvent('media-command', {
+            detail: { action: 'seekFrame', frames: frameStep }
+          })
+        )
+        return
+      }
+
       const seekEntries: Array<{ binding: string; seconds: number }> = [
-        { binding: hotkeys.seekBackZ || 'Ctrl+Alt+ArrowLeft', seconds: -(settings.seekSecCtrlAlt || 60) },
-        { binding: hotkeys.seekForwardZ || 'Ctrl+Alt+ArrowRight', seconds: settings.seekSecCtrlAlt || 60 },
+        { binding: hotkeys.seekBackW || 'Ctrl+Alt+ArrowLeft', seconds: -(settings.seekSecExtra || 180) },
+        { binding: hotkeys.seekForwardW || 'Ctrl+Alt+ArrowRight', seconds: settings.seekSecExtra || 180 },
+        { binding: hotkeys.seekBackZ || 'Alt+ArrowLeft', seconds: -(settings.seekSecCtrlAlt || 60) },
+        { binding: hotkeys.seekForwardZ || 'Alt+ArrowRight', seconds: settings.seekSecCtrlAlt || 60 },
         { binding: hotkeys.seekBackY || 'Shift+ArrowLeft', seconds: -(settings.seekSecShift || 15) },
         { binding: hotkeys.seekForwardY || 'Shift+ArrowRight', seconds: settings.seekSecShift || 15 },
-        { binding: hotkeys.seekBackX || 'Ctrl+ArrowLeft', seconds: -(settings.seekSecCtrl || 5) },
-        { binding: hotkeys.seekForwardX || 'Ctrl+ArrowRight', seconds: settings.seekSecCtrl || 5 }
+        { binding: hotkeys.seekBackX || 'ArrowLeft', seconds: -(settings.seekSecCtrl || 5) },
+        { binding: hotkeys.seekForwardX || 'ArrowRight', seconds: settings.seekSecCtrl || 5 }
       ]
       for (const entry of seekEntries) {
         if (matchesBinding(e, entry.binding)) {
@@ -394,8 +432,8 @@ export function useKeyboardRouter() {
         }
       }
 
-      // 10. Plain Arrow Keys for Folder Contents Navigation (2D Grid & Details)
-      if (!e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      // 10. Ctrl + Arrow Keys for Folder Contents Navigation (2D Grid & Details)
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
         if (e.key === 'ArrowDown') {
           e.preventDefault()
           explorer.navigateGrid('down')

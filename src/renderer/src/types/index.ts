@@ -49,11 +49,14 @@ export type Workspace = {
   lastIndexedAt?: number
 }
 
+export type TagScope = 'file' | 'bookmark'
+
 export type TagType = {
   id: string
   name: string
   color: string
   order: number
+  scope?: TagScope
 }
 
 export type Tag = {
@@ -62,6 +65,7 @@ export type Tag = {
   typeId: string
   color?: string
   order?: number
+  scope?: TagScope
   createdAt: number
 }
 
@@ -149,13 +153,18 @@ export type Settings = {
   playFromBookmark: boolean
   tagFilterLogic: TagFilterLogic
 
+  // Settings schema version for safe defaults migration
+  settingsVersion?: number
+
   // Video settings
   autoPlayVideo: boolean
   videoMuted: boolean
   videoVolume: number // 0 ~ 1
-  seekSecCtrl: number // X sec (default: 5)
-  seekSecShift: number // Y sec (default: 15)
-  seekSecCtrlAlt: number // Z sec (default: 60)
+  seekFrames?: number // Frame-step count (default: 1)
+  seekSecCtrl: number // Tier 1 sec (default: 5)
+  seekSecShift: number // Tier 2 sec (default: 15)
+  seekSecCtrlAlt: number // Tier 3 sec (default: 60)
+  seekSecExtra?: number // Tier 4 sec (default: 180)
 
   // File operations
   conflictPolicy: ConflictResolution
@@ -205,16 +214,21 @@ export type Settings = {
     rename: string
     refresh: string
     assignNextSlot: string
+    bookmarkNew?: string
     bookmark: string
     bookmarkEnd: string
     bookmarkRange?: string
     setThumbnail: string
+    seekBackFrame?: string
+    seekForwardFrame?: string
     seekBackX: string
     seekForwardX: string
     seekBackY: string
     seekForwardY: string
     seekBackZ: string
     seekForwardZ: string
+    seekBackW?: string
+    seekForwardW?: string
     deleteToTrash: string
     reindex: string
     toggleMode: string

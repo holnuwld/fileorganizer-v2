@@ -10,6 +10,7 @@ import {
 } from '../preload/types'
 
 export const DEFAULT_SETTINGS: Settings = {
+  settingsVersion: 2,
   theme: 'dark',
   appMode: 'tag',
   playFromBookmark: false,
@@ -17,9 +18,11 @@ export const DEFAULT_SETTINGS: Settings = {
   autoPlayVideo: true,
   videoMuted: false,
   videoVolume: 0.8,
+  seekFrames: 1,
   seekSecCtrl: 5,
   seekSecShift: 15,
   seekSecCtrlAlt: 60,
+  seekSecExtra: 180,
   conflictPolicy: 'ask',
   hotkeys: {
     moveSlot1: '1',
@@ -64,17 +67,22 @@ export const DEFAULT_SETTINGS: Settings = {
     redo: 'Ctrl+Y',
     rename: 'F2',
     refresh: 'F5',
-    assignNextSlot: 'Ctrl+ArrowUp',
+    assignNextSlot: 'Ctrl+Shift+ArrowUp',
+    bookmarkNew: 'V',
     bookmark: 'B',
     bookmarkEnd: 'N',
     bookmarkRange: 'Shift+B',
     setThumbnail: 'T',
-    seekBackX: 'Ctrl+ArrowLeft',
-    seekForwardX: 'Ctrl+ArrowRight',
+    seekBackFrame: ',',
+    seekForwardFrame: '.',
+    seekBackX: 'ArrowLeft',
+    seekForwardX: 'ArrowRight',
     seekBackY: 'Shift+ArrowLeft',
     seekForwardY: 'Shift+ArrowRight',
-    seekBackZ: 'Ctrl+Alt+ArrowLeft',
-    seekForwardZ: 'Ctrl+Alt+ArrowRight',
+    seekBackZ: 'Alt+ArrowLeft',
+    seekForwardZ: 'Alt+ArrowRight',
+    seekBackW: 'Ctrl+Alt+ArrowLeft',
+    seekForwardW: 'Ctrl+Alt+ArrowRight',
     deleteToTrash: 'Delete',
     reindex: 'Ctrl+Shift+R',
     toggleMode: 'Ctrl+M'
@@ -135,14 +143,37 @@ export class ConfigStore {
       if (fs.existsSync(filePath)) {
         const raw = fs.readFileSync(filePath, 'utf-8')
         const parsed = JSON.parse(raw)
+        const mergedHotkeys = {
+          ...DEFAULT_SETTINGS.hotkeys,
+          ...(parsed.settings?.hotkeys || {})
+        }
+        let needsSaveAfterMigration = false
+        const prevVer = Number(parsed.settings?.settingsVersion || 1)
+        if (prevVer < 2) {
+          if (mergedHotkeys.seekBackX === 'Ctrl+ArrowLeft') {
+            mergedHotkeys.seekBackX = DEFAULT_SETTINGS.hotkeys.seekBackX
+          }
+          if (mergedHotkeys.seekForwardX === 'Ctrl+ArrowRight') {
+            mergedHotkeys.seekForwardX = DEFAULT_SETTINGS.hotkeys.seekForwardX
+          }
+          if (mergedHotkeys.assignNextSlot === 'Ctrl+ArrowUp') {
+            mergedHotkeys.assignNextSlot = DEFAULT_SETTINGS.hotkeys.assignNextSlot
+          }
+          if (mergedHotkeys.seekBackZ === 'Ctrl+Alt+ArrowLeft') {
+            mergedHotkeys.seekBackZ = DEFAULT_SETTINGS.hotkeys.seekBackZ
+          }
+          if (mergedHotkeys.seekForwardZ === 'Ctrl+Alt+ArrowRight') {
+            mergedHotkeys.seekForwardZ = DEFAULT_SETTINGS.hotkeys.seekForwardZ
+          }
+          needsSaveAfterMigration = true
+        }
+
         this.cache = {
           settings: {
             ...DEFAULT_SETTINGS,
             ...(parsed.settings || {}),
-            hotkeys: {
-              ...DEFAULT_SETTINGS.hotkeys,
-              ...(parsed.settings?.hotkeys || {})
-            }
+            settingsVersion: 2,
+            hotkeys: mergedHotkeys
           },
           targetSlots: Array.isArray(parsed.targetSlots)
             ? parsed.targetSlots
@@ -154,6 +185,9 @@ export class ConfigStore {
             parsed.windowBounds && typeof parsed.windowBounds.width === 'number'
               ? parsed.windowBounds
               : undefined
+        }
+        if (needsSaveAfterMigration) {
+          this.saveConfig(this.cache)
         }
         return this.cache
       }

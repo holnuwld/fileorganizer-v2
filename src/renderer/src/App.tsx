@@ -54,8 +54,8 @@ export const App: React.FC = () => {
 
   const { settings, loadSettings, openSettings, setTheme, setAppMode } = useSettingsStore()
   const {
-    undoStack,
-    redoStack,
+    actionUndoStack,
+    actionRedoStack,
     isUndoing,
     isRedoing,
     triggerUndo,
@@ -195,7 +195,7 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', handleMouseUp)
   }
 
-  // Tag panel divider dragging
+  // Tag panel divider dragging (TagPanel sits between Center Explorer and MediaPreview)
   const handleTagDividerMouseDown = (e: React.MouseEvent) => {
     e.preventDefault()
     isDraggingTagPanel.current = true
@@ -203,7 +203,12 @@ export const App: React.FC = () => {
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       if (!isDraggingTagPanel.current) return
-      const newWidth = Math.max(170, Math.min(380, moveEvent.clientX - treeWidthRef.current))
+      const maxTagWidth = Math.max(
+        200,
+        Math.min(420, window.innerWidth - treeWidthRef.current - rightWidthRef.current - 220)
+      )
+      const desired = window.innerWidth - rightWidthRef.current - moveEvent.clientX
+      const newWidth = Math.max(170, Math.min(maxTagWidth, desired))
       setTagPanelWidth(newWidth)
     }
 
@@ -247,7 +252,8 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', handleMouseUp)
   }
 
-  const lastUndoAction = undoStack[0]
+  const lastUndoAction = actionUndoStack[0]
+  const lastRedoAction = actionRedoStack[0]
   const totalPresetCount = presets.length + tagSlotPresets.length
 
   const handleSavePresetClick = async () => {
@@ -585,12 +591,10 @@ export const App: React.FC = () => {
           {/* Undo Button */}
           <button
             onClick={() => triggerUndo()}
-            disabled={undoStack.length === 0 || isUndoing}
+            disabled={actionUndoStack.length === 0 || isUndoing}
             title={
               lastUndoAction
-                ? `실행 취소 (Ctrl+Z) - [${lastUndoAction.type === 'move' ? '이동 취소' : '복사 취소'}: ${
-                    lastUndoAction.sourcePath.split('\\').pop() || lastUndoAction.sourcePath
-                  }]`
+                ? `실행 취소 (Ctrl+Z) - ${lastUndoAction.label}`
                 : '실행 취소 (Ctrl+Z) - 기록 없음'
             }
             className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40 disabled:hover:bg-zinc-950 transition"
@@ -599,9 +603,9 @@ export const App: React.FC = () => {
               className={`w-3.5 h-3.5 ${isUndoing ? 'animate-spin text-amber-400' : 'text-amber-400'}`}
             />
             <span className="hidden xl:inline">실행 취소</span>
-            {undoStack.length > 0 && (
+            {actionUndoStack.length > 0 && (
               <span className="bg-zinc-800 text-zinc-400 font-mono text-[10px] px-1 rounded">
-                {undoStack.length}
+                {actionUndoStack.length}
               </span>
             )}
           </button>
@@ -609,12 +613,10 @@ export const App: React.FC = () => {
           {/* Redo Button */}
           <button
             onClick={() => triggerRedo()}
-            disabled={redoStack.length === 0 || isRedoing}
+            disabled={actionRedoStack.length === 0 || isRedoing}
             title={
-              redoStack.length > 0
-                ? `다시 실행 (Ctrl+Y / Ctrl+Shift+Z) - [${
-                    redoStack[0].type === 'move' ? '이동 다시실행' : '복사 다시실행'
-                  }: ${redoStack[0].sourcePath.split('\\').pop() || redoStack[0].sourcePath}]`
+              lastRedoAction
+                ? `다시 실행 (Ctrl+Y / Ctrl+Shift+Z) - ${lastRedoAction.label}`
                 : '다시 실행 (Ctrl+Y / Ctrl+Shift+Z) - 기록 없음'
             }
             className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-950 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40 disabled:hover:bg-zinc-950 transition"
@@ -623,9 +625,9 @@ export const App: React.FC = () => {
               className={`w-3.5 h-3.5 ${isRedoing ? 'animate-spin text-emerald-400' : 'text-emerald-400'}`}
             />
             <span className="hidden xl:inline">다시 실행</span>
-            {redoStack.length > 0 && (
+            {actionRedoStack.length > 0 && (
               <span className="bg-zinc-800 text-zinc-400 font-mono text-[10px] px-1 rounded">
-                {redoStack.length}
+                {actionRedoStack.length}
               </span>
             )}
           </button>
@@ -641,9 +643,9 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* ================= MAIN SPLIT LAYOUT (Tree | TagPanel | Center | Preview) ================= */}
+      {/* ================= MAIN SPLIT LAYOUT (Tree | Center | TagPanel | Preview) ================= */}
       <div className="flex flex-1 overflow-hidden relative">
-        {/* SECTION 1A (Left): Folder Tree */}
+        {/* SECTION 1 (Left): Folder Tree */}
         <div style={{ width: `${treeWidth}px` }} className="shrink-0 h-full overflow-hidden">
           <FolderTree />
         </div>
@@ -651,17 +653,6 @@ export const App: React.FC = () => {
         {/* Tree Resizable Divider */}
         <div
           onMouseDown={handleTreeDividerMouseDown}
-          className="w-1 hover:w-1.5 bg-zinc-800 hover:bg-blue-500 cursor-col-resize transition-all shrink-0 z-10"
-        />
-
-        {/* SECTION 1B (Left-Right): Tag Panel + Temp Trash */}
-        <div style={{ width: `${tagPanelWidth}px` }} className="shrink-0 h-full overflow-hidden">
-          <TagPanel />
-        </div>
-
-        {/* TagPanel Resizable Divider */}
-        <div
-          onMouseDown={handleTagDividerMouseDown}
           className="w-1 hover:w-1.5 bg-zinc-800 hover:bg-blue-500 cursor-col-resize transition-all shrink-0 z-10"
         />
 
@@ -674,6 +665,17 @@ export const App: React.FC = () => {
           <div className="flex-1 overflow-hidden">
             <FolderContents />
           </div>
+        </div>
+
+        {/* TagPanel Resizable Divider */}
+        <div
+          onMouseDown={handleTagDividerMouseDown}
+          className="w-1 hover:w-1.5 bg-zinc-800 hover:bg-blue-500 cursor-col-resize transition-all shrink-0 z-10"
+        />
+
+        {/* SECTION 3.5 (Between Explorer and Preview): Tag Panel + Temp Trash */}
+        <div style={{ width: `${tagPanelWidth}px` }} className="shrink-0 h-full overflow-hidden">
+          <TagPanel />
         </div>
 
         {/* Right Resizable Divider */}

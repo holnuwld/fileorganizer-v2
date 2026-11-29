@@ -14,6 +14,7 @@ import {
   IndexResult,
   TagType,
   Tag,
+  TagScope,
   TagSlotPreset,
   VideoBookmark,
   TempTrashItem,
@@ -99,14 +100,14 @@ export type CustomElectronAPI = {
   deleteWorkspace: (id: string) => Promise<boolean>
   setActiveWorkspace: (id: string | null) => Promise<boolean>
   reindexWorkspace: (workspaceId: string) => Promise<IndexResult>
-  createTagType: (name: string, color: string) => Promise<TagType>
+  createTagType: (name: string, color: string, scope?: TagScope) => Promise<TagType>
   updateTagType: (
     id: string,
     patch: { name?: string; color?: string; order?: number }
   ) => Promise<TagType | null>
   deleteTagType: (id: string) => Promise<boolean>
   reorderTagTypes: (orderedIds: string[]) => Promise<TagType[]>
-  createTag: (name: string, typeId: string, color?: string) => Promise<Tag>
+  createTag: (name: string, typeId: string, color?: string, scope?: TagScope) => Promise<Tag>
   updateTag: (
     id: string,
     patch: { name?: string; typeId?: string; color?: string }
@@ -123,6 +124,7 @@ export type CustomElectronAPI = {
     files: FileEntry[],
     typeId: string
   ) => Promise<{ appliedTag: Tag | null; updatedPaths: string[] }>
+  restoreFileTagsSnapshot: (entries: { file: FileEntry; tagIds: string[] }[]) => Promise<boolean>
   saveTagSlots: (slots: Record<number, string | null>) => Promise<Record<number, string | null>>
   saveTagSlotPreset: (name: string, slots: Record<number, string | null>) => Promise<TagSlotPreset>
   deleteTagSlotPreset: (id: string) => Promise<boolean>
@@ -148,6 +150,11 @@ export type CustomElectronAPI = {
     bookmarkId: string,
     typeId: string
   ) => Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null }>
+  setBookmarkTags: (
+    filePath: string,
+    bookmarkId: string,
+    tagIds: string[]
+  ) => Promise<VideoBookmark | null>
   setCustomThumbnail: (filePath: string, dataUrl: string) => Promise<CustomThumbnailEntry | null>
   moveToTempTrash: (items: FileEntry[]) => Promise<TempTrashItem[]>
   restoreFromTempTrash: (filePaths: string[]) => Promise<TempTrashItem[]>
@@ -258,8 +265,8 @@ export const customApi: CustomElectronAPI = {
     ipcRenderer.invoke('workspace:setActive', id),
   reindexWorkspace: (workspaceId: string): Promise<IndexResult> =>
     ipcRenderer.invoke('workspace:reindex', workspaceId),
-  createTagType: (name: string, color: string): Promise<TagType> =>
-    ipcRenderer.invoke('tagType:create', name, color),
+  createTagType: (name: string, color: string, scope?: TagScope): Promise<TagType> =>
+    ipcRenderer.invoke('tagType:create', name, color, scope),
   updateTagType: (
     id: string,
     patch: { name?: string; color?: string; order?: number }
@@ -267,8 +274,8 @@ export const customApi: CustomElectronAPI = {
   deleteTagType: (id: string): Promise<boolean> => ipcRenderer.invoke('tagType:delete', id),
   reorderTagTypes: (orderedIds: string[]): Promise<TagType[]> =>
     ipcRenderer.invoke('tagType:reorder', orderedIds),
-  createTag: (name: string, typeId: string, color?: string): Promise<Tag> =>
-    ipcRenderer.invoke('tag:create', name, typeId, color),
+  createTag: (name: string, typeId: string, color?: string, scope?: TagScope): Promise<Tag> =>
+    ipcRenderer.invoke('tag:create', name, typeId, color, scope),
   updateTag: (
     id: string,
     patch: { name?: string; typeId?: string; color?: string }
@@ -289,6 +296,8 @@ export const customApi: CustomElectronAPI = {
     typeId: string
   ): Promise<{ appliedTag: Tag | null; updatedPaths: string[] }> =>
     ipcRenderer.invoke('tag:cycleTypeOnFiles', files, typeId),
+  restoreFileTagsSnapshot: (entries: { file: FileEntry; tagIds: string[] }[]): Promise<boolean> =>
+    ipcRenderer.invoke('tag:restoreFileTagsSnapshot', entries),
   saveTagSlots: (slots: Record<number, string | null>): Promise<Record<number, string | null>> =>
     ipcRenderer.invoke('tag:saveSlots', slots),
   saveTagSlotPreset: (name: string, slots: Record<number, string | null>): Promise<TagSlotPreset> =>
@@ -322,6 +331,12 @@ export const customApi: CustomElectronAPI = {
     typeId: string
   ): Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null }> =>
     ipcRenderer.invoke('bookmark:cycleType', filePath, bookmarkId, typeId),
+  setBookmarkTags: (
+    filePath: string,
+    bookmarkId: string,
+    tagIds: string[]
+  ): Promise<VideoBookmark | null> =>
+    ipcRenderer.invoke('bookmark:setTags', filePath, bookmarkId, tagIds),
   setCustomThumbnail: (
     filePath: string,
     dataUrl: string

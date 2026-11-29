@@ -956,20 +956,32 @@ async function runAllTests() {
     assert.strictEqual(fs.existsSync(unicodeSpacedFile), true)
   })
 
-  await test('5.11 Customizable seek, bookmark & thumbnail hotkeys defaults and persistence', () => {
+  await test('5.11 Customizable 5-tier seek, frame-step, bookmark & thumbnail hotkeys defaults and persistence', () => {
     const freshDefaults = new ConfigStore()
-    const freshPath = path.join(TEST_ROOT, 'config', 'test-v21-hotkeys.json')
+    const freshPath = path.join(TEST_ROOT, 'config', 'test-v24-hotkeys.json')
     freshDefaults.setConfigPath(freshPath)
     const defaults = freshDefaults.getSettings()
+    assert.strictEqual(defaults.settingsVersion, 2)
+    assert.strictEqual(defaults.seekFrames, 1)
+    assert.strictEqual(defaults.seekSecCtrl, 5)
+    assert.strictEqual(defaults.seekSecShift, 15)
+    assert.strictEqual(defaults.seekSecCtrlAlt, 60)
+    assert.strictEqual(defaults.seekSecExtra, 180)
+    assert.strictEqual(defaults.hotkeys.bookmarkNew, 'V')
     assert.strictEqual(defaults.hotkeys.bookmark, 'B')
     assert.strictEqual(defaults.hotkeys.bookmarkEnd, 'N')
     assert.strictEqual(defaults.hotkeys.setThumbnail, 'T')
-    assert.strictEqual(defaults.hotkeys.seekBackX, 'Ctrl+ArrowLeft')
-    assert.strictEqual(defaults.hotkeys.seekForwardX, 'Ctrl+ArrowRight')
+    assert.strictEqual(defaults.hotkeys.seekBackFrame, ',')
+    assert.strictEqual(defaults.hotkeys.seekForwardFrame, '.')
+    assert.strictEqual(defaults.hotkeys.seekBackX, 'ArrowLeft')
+    assert.strictEqual(defaults.hotkeys.seekForwardX, 'ArrowRight')
     assert.strictEqual(defaults.hotkeys.seekBackY, 'Shift+ArrowLeft')
     assert.strictEqual(defaults.hotkeys.seekForwardY, 'Shift+ArrowRight')
-    assert.strictEqual(defaults.hotkeys.seekBackZ, 'Ctrl+Alt+ArrowLeft')
-    assert.strictEqual(defaults.hotkeys.seekForwardZ, 'Ctrl+Alt+ArrowRight')
+    assert.strictEqual(defaults.hotkeys.seekBackZ, 'Alt+ArrowLeft')
+    assert.strictEqual(defaults.hotkeys.seekForwardZ, 'Alt+ArrowRight')
+    assert.strictEqual(defaults.hotkeys.seekBackW, 'Ctrl+Alt+ArrowLeft')
+    assert.strictEqual(defaults.hotkeys.seekForwardW, 'Ctrl+Alt+ArrowRight')
+    assert.strictEqual(defaults.hotkeys.assignNextSlot, 'Ctrl+Shift+ArrowUp')
 
     freshDefaults.saveSettings({
       hotkeys: {
@@ -1714,6 +1726,119 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual(post.fileTags[normalizePathKey(childMovedPath)], [syncTag.id])
     assert.strictEqual(post.bookmarks[normalizePathKey(childMovedPath)][0].startTime, 8.0)
     assert.ok(post.fileFingerprints[normalizePathKey(childMovedPath)])
+  })
+
+  await test('5.21 Bookmark TagTypes & Tags stay completely separated by scope from File Tags', async () => {
+    const state = tagDbService.getState()
+    const bmDefaultScene = state.tagTypes.find((t) => t.id === 'btype-scene')
+    const bmDefaultHighlight = state.tagTypes.find((t) => t.id === 'btype-highlight')
+    assert.ok(bmDefaultScene && bmDefaultScene.scope === 'bookmark')
+    assert.ok(bmDefaultHighlight && bmDefaultHighlight.scope === 'bookmark')
+
+    const customFileType = await ipcRendererMock.invoke('tagType:create', 'FileOnlyType', '#3b82f6', 'file')
+    const customBmType = await ipcRendererMock.invoke('tagType:create', 'BmOnlyType', '#ef4444', 'bookmark')
+    assert.strictEqual(customFileType.scope, 'file')
+    assert.strictEqual(customBmType.scope, 'bookmark')
+
+    const fTag = await ipcRendererMock.invoke('tag:create', 'FileScopedTag', customFileType.id, undefined, 'file')
+    const bTag = await ipcRendererMock.invoke('tag:create', 'BmScopedTag', customBmType.id, undefined, 'bookmark')
+    assert.strictEqual(fTag.scope, 'file')
+    assert.strictEqual(bTag.scope, 'bookmark')
+
+    // Reload from disk to confirm scope separation persists
+    const fresh = new TagDbService()
+    fresh.setDbPath(TEST_V2_DB_PATH)
+    const reloaded = fresh.getState()
+    assert.strictEqual(reloaded.tagTypes.find((t) => t.id === customBmType.id).scope, 'bookmark')
+    assert.strictEqual(reloaded.tags.find((t) => t.id === bTag.id).scope, 'bookmark')
+    assert.strictEqual(reloaded.tags.find((t) => t.id === fTag.id).scope, 'file')
+  })
+
+  await test('5.22 Atomic undo/redo tag snapshots (restoreFileTagsSnapshot & setBookmarkTags) persist cleanly', async () => {
+    const snapFile = path.join(TEST_SOURCE_DIR, 'undo-snap-clip.mp4')
+    createDummyFile(snapFile, 'undo-snapshot-video-bytes')
+    const entry = {
+      name: 'undo-snap-clip.mp4',
+      path: snapFile,
+      isDirectory: false,
+      size: 25,
+      mtime: Date.now(),
+      extension: 'mp4',
+      type: 'video'
+    }
+
+    const ftType = tagDbService.createTagType('UndoFType', '#3b82f6', 'file')
+    const ft1 = tagDbService.createTag('UndoFTag1', ftType.id, undefined, 'file')
+    const ft2 = tagDbService.createTag('UndoFTag2', ftType.id, undefined, 'file')
+    const bmType = tagDbService.createTagType('UndoBType', '#ef4444', 'bookmark')
+    const bt1 = tagDbService.createTag('UndoBTag1', bmType.id, undefined, 'bookmark')
+
+    await ipcRendererMock.invoke('tag:applyToFiles', [entry], ft1.id, 'add')
+    const bm = await ipcRendererMock.invoke('bookmark:add', snapFile, { startTime: 3.5 })
+    await ipcRendererMock.invoke('bookmark:setTags', snapFile, bm.id, [bt1.id])
+
+    // Overwrite file tags via snapshot (simulating undo back to []) and redo back to [ft1, ft2]
+    await ipcRendererMock.invoke('tag:restoreFileTagsSnapshot', [
+      { file: entry, tagIds: [] }
+    ])
+    assert.strictEqual(tagDbService.getState().fileTags[normalizePathKey(snapFile)], undefined)
+
+    await ipcRendererMock.invoke('tag:restoreFileTagsSnapshot', [
+      { file: entry, tagIds: [ft1.id, ft2.id] }
+    ])
+    assert.deepStrictEqual(tagDbService.getState().fileTags[normalizePathKey(snapFile)], [ft1.id, ft2.id])
+
+    // Overwrite bookmark tags via snapshot (undo to [], redo back to [bt1])
+    await ipcRendererMock.invoke('bookmark:setTags', snapFile, bm.id, [])
+    let bmState = tagDbService.getState().bookmarks[normalizePathKey(snapFile)].find((b) => b.id === bm.id)
+    assert.deepStrictEqual(bmState.tagIds || [], [])
+
+    await ipcRendererMock.invoke('bookmark:setTags', snapFile, bm.id, [bt1.id])
+    const fresh = new TagDbService()
+    fresh.setDbPath(TEST_V2_DB_PATH)
+    bmState = fresh.getState().bookmarks[normalizePathKey(snapFile)].find((b) => b.id === bm.id)
+    assert.deepStrictEqual(bmState.tagIds, [bt1.id])
+    assert.deepStrictEqual(fresh.getState().fileTags[normalizePathKey(snapFile)], [ft1.id, ft2.id])
+  })
+
+  await test('5.23 ConfigStore v1->v2 migration updates legacy defaults while keeping custom bindings', () => {
+    const legacyPath = path.join(TEST_ROOT, 'config', 'test-v1-legacy.json')
+    fs.mkdirSync(path.dirname(legacyPath), { recursive: true })
+    fs.writeFileSync(
+      legacyPath,
+      JSON.stringify({
+        settings: {
+          seekSecCtrl: 5,
+          seekSecShift: 15,
+          seekSecCtrlAlt: 60,
+          hotkeys: {
+            seekBackX: 'Ctrl+ArrowLeft',
+            seekForwardX: 'Ctrl+ArrowRight',
+            seekBackY: 'J', // user-customized! Must survive migration
+            seekForwardY: 'Shift+ArrowRight',
+            seekBackZ: 'Ctrl+Alt+ArrowLeft',
+            seekForwardZ: 'Ctrl+Alt+ArrowRight',
+            assignNextSlot: 'Ctrl+ArrowUp'
+          }
+        }
+      })
+    )
+
+    const migratedStore = new ConfigStore()
+    migratedStore.setConfigPath(legacyPath)
+    const migrated = migratedStore.getSettings()
+    assert.strictEqual(migrated.settingsVersion, 2)
+    assert.strictEqual(migrated.seekFrames, 1)
+    assert.strictEqual(migrated.seekSecExtra, 180)
+    assert.strictEqual(migrated.hotkeys.seekBackX, 'ArrowLeft')
+    assert.strictEqual(migrated.hotkeys.seekForwardX, 'ArrowRight')
+    assert.strictEqual(migrated.hotkeys.seekBackY, 'J')
+    assert.strictEqual(migrated.hotkeys.seekBackZ, 'Alt+ArrowLeft')
+    assert.strictEqual(migrated.hotkeys.seekForwardZ, 'Alt+ArrowRight')
+    assert.strictEqual(migrated.hotkeys.seekBackW, 'Ctrl+Alt+ArrowLeft')
+    assert.strictEqual(migrated.hotkeys.seekForwardW, 'Ctrl+Alt+ArrowRight')
+    assert.strictEqual(migrated.hotkeys.assignNextSlot, 'Ctrl+Shift+ArrowUp')
+    assert.strictEqual(migrated.hotkeys.bookmarkNew, 'V')
   })
 
   // Cleanup test artifacts

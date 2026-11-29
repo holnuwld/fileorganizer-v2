@@ -13,7 +13,7 @@ import { normalizePathKey } from '../utils/pathKey'
 
 export type SortColumn = 'name' | 'size' | 'mtime' | 'type'
 export type SortDirection = 'asc' | 'desc'
-export type ViewSource = 'folder' | 'tags' | 'trash'
+export type ViewSource = 'folder' | 'tags' | 'bookmarks' | 'trash'
 
 let getTrashedKeysHook: () => Set<string> = () => new Set()
 let onFolderNavigationHook: () => void = () => {}
@@ -113,7 +113,7 @@ interface ExplorerState {
   loadDirectory: (dirPath: string) => Promise<void>
   setVirtualFileList: (
     files: FileEntry[],
-    source: 'tags' | 'trash',
+    source: 'tags' | 'bookmarks' | 'trash',
     preserveSelectionPath?: string
   ) => void
   exitVirtualViewAndReloadFolder: () => Promise<void>
@@ -240,6 +240,17 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
       if (typeof window !== 'undefined' && window.electronAPI?.renameFile) {
         const res = await window.electronAPI.renameFile(renamingFile.path, newName.trim())
         if (res.success) {
+          if (res.newPath) {
+            useUndoStore.getState().pushExplorerUndo({
+              id: `rename-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              kind: 'fs-rename',
+              label: `이름 변경: ${renamingFile.name} → ${newName.trim()}`,
+              oldPath: renamingFile.path,
+              newPath: res.newPath,
+              oldName: renamingFile.name,
+              newName: newName.trim()
+            })
+          }
           set({ renamingFile: null })
           await refreshCurrentTab()
           if (res.newPath) {
@@ -524,7 +535,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
 
   setVirtualFileList: (
     entries: FileEntry[],
-    source: 'tags' | 'trash',
+    source: 'tags' | 'bookmarks' | 'trash',
     preserveSelectionPath?: string
   ) => {
     const { sortColumn, sortDirection, selectedFile } = get()

@@ -99,6 +99,8 @@ export const FolderContents: React.FC = () => {
     tempTrash,
     toggleFileTagFilter,
     toggleBookmarkTagFilter,
+    activateTagTab,
+    activateBookmarkTab,
     clearTagFilters,
     applyTagToFiles,
     clearTagsFromFiles,
@@ -326,8 +328,57 @@ export const FolderContents: React.FC = () => {
       <div className="bg-zinc-900/70 border-b border-zinc-800 flex flex-col">
         {/* Tabs Row */}
         <div className="flex items-center px-2 pt-1 gap-1 overflow-x-auto select-none no-scrollbar">
+          {/* Pinned Virtual Tab: File Tags */}
+          <button
+            type="button"
+            onClick={() => activateTagTab()}
+            title="태그 탭: 선택된 파일 태그 또는 미태그 파일 보기"
+            className={`group flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg text-xs cursor-pointer border-t border-x transition shrink-0 ${
+              viewSource === 'tags'
+                ? 'bg-zinc-900 text-blue-300 border-zinc-700 font-semibold border-b border-b-zinc-900 -mb-px'
+                : 'bg-zinc-950/60 text-zinc-400 border-transparent hover:bg-zinc-900/50 hover:text-zinc-200'
+            }`}
+          >
+            <TagIcon
+              className={`w-3.5 h-3.5 shrink-0 ${
+                viewSource === 'tags' ? 'text-blue-400' : 'text-zinc-500'
+              }`}
+            />
+            <span>태그</span>
+            {(selectedFileTagIds.size > 0 || showUntaggedOnly) && (
+              <span className="px-1 rounded bg-blue-500/20 text-blue-300 font-mono text-[10px]">
+                {showUntaggedOnly ? '0' : selectedFileTagIds.size}
+              </span>
+            )}
+          </button>
+
+          {/* Pinned Virtual Tab: Bookmarks */}
+          <button
+            type="button"
+            onClick={() => activateBookmarkTab()}
+            title="북마크 탭: 선택된 북마크 태그 또는 북마크가 있는 영상 보기"
+            className={`group flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg text-xs cursor-pointer border-t border-x transition shrink-0 ${
+              viewSource === 'bookmarks'
+                ? 'bg-zinc-900 text-red-300 border-zinc-700 font-semibold border-b border-b-zinc-900 -mb-px'
+                : 'bg-zinc-950/60 text-zinc-400 border-transparent hover:bg-zinc-900/50 hover:text-zinc-200'
+            }`}
+          >
+            <Star
+              className={`w-3.5 h-3.5 shrink-0 ${
+                viewSource === 'bookmarks' ? 'text-red-400 fill-red-400' : 'text-zinc-500'
+              }`}
+            />
+            <span>북마크</span>
+            {selectedBookmarkTagIds.size > 0 && (
+              <span className="px-1 rounded bg-red-500/20 text-red-300 font-mono text-[10px]">
+                {selectedBookmarkTagIds.size}
+              </span>
+            )}
+          </button>
+
+          {/* Dynamic Folder Tabs */}
           {tabs.map((tab) => {
-            const isActive = tab.id === activeTabId
+            const isActive = viewSource === 'folder' && tab.id === activeTabId
             const folderName = tab.path.split('\\').pop() || tab.path.split('/').pop() || tab.path
 
             return (
@@ -594,63 +645,91 @@ export const FolderContents: React.FC = () => {
           <div className="text-[11px] text-zinc-500 font-mono shrink-0">{files.length} 항목</div>
         </div>
 
-        {/* Virtual View Banner: Tag Filtered Results OR Temporary Trash */}
-        {viewSource === 'tags' && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-blue-950/30 border-t border-blue-500/30 text-xs">
+        {/* Virtual View Banner: File Tags / Bookmarks / Temporary Trash */}
+        {(viewSource === 'tags' || viewSource === 'bookmarks') && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t text-xs ${
+              viewSource === 'bookmarks'
+                ? 'bg-red-950/25 border-red-500/30'
+                : 'bg-blue-950/30 border-blue-500/30'
+            }`}
+          >
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <span className="flex items-center gap-1 text-[11px] font-semibold text-blue-300 mr-1">
-                <TagIcon className="w-3.5 h-3.5" />
-                <span>
-                  {showUntaggedOnly
-                    ? `미태그 파일 목록 (${files.length})`
-                    : `태그 필터 결과 (${files.length})`}
-                </span>
-              </span>
-              {Array.from(selectedFileTagIds).map((tid) => {
-                const tag = tagMap.get(tid)
-                if (!tag) return null
-                const type = typeMap.get(tag.typeId)
-                const color = tag.color || type?.color || '#3b82f6'
-                return (
-                  <span
-                    key={`ft-${tid}`}
-                    style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
-                  >
-                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
-                    <span>{tag.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleFileTagFilter(tid)}
-                      className="text-zinc-400 hover:text-white ml-0.5"
-                      title="필터에서 제거"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
+              {viewSource === 'bookmarks' ? (
+                <>
+                  <span className="flex items-center gap-1 text-[11px] font-semibold text-red-300 mr-1">
+                    <Star className="w-3.5 h-3.5 fill-red-400 text-red-400" />
+                    <span>
+                      {selectedBookmarkTagIds.size > 0
+                        ? `북마크 태그 필터 (${files.length})`
+                        : `전체 북마크 영상 (${files.length})`}
+                    </span>
                   </span>
-                )
-              })}
-              {Array.from(selectedBookmarkTagIds).map((tid) => {
-                const tag = tagMap.get(tid)
-                if (!tag) return null
-                return (
-                  <span
-                    key={`bt-${tid}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-red-500/60 bg-red-950/40 text-[11px] text-red-200"
-                  >
-                    <Star className="w-2.5 h-2.5 text-red-400 fill-red-400" />
-                    <span>{tag.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleBookmarkTagFilter(tid)}
-                      className="text-red-300 hover:text-white ml-0.5"
-                      title="북마크 필터에서 제거"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
+                  {selectedBookmarkTagIds.size === 0 && (
+                    <span className="text-[11px] text-zinc-400">
+                      우측 &lsquo;북마크 태그&rsquo; 탭에서 태그를 선택해 필터링하세요
+                    </span>
+                  )}
+                  {Array.from(selectedBookmarkTagIds).map((tid) => {
+                    const tag = tagMap.get(tid)
+                    if (!tag) return null
+                    return (
+                      <span
+                        key={`bt-${tid}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-red-500/60 bg-red-950/40 text-[11px] text-red-200"
+                      >
+                        <Star className="w-2.5 h-2.5 text-red-400 fill-red-400" />
+                        <span>{tag.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleBookmarkTagFilter(tid)}
+                          className="text-red-300 hover:text-white ml-0.5"
+                          title="북마크 필터에서 제거"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )
+                  })}
+                </>
+              ) : (
+                <>
+                  <span className="flex items-center gap-1 text-[11px] font-semibold text-blue-300 mr-1">
+                    <TagIcon className="w-3.5 h-3.5" />
+                    <span>
+                      {showUntaggedOnly
+                        ? `미태그 파일 목록 (${files.length})`
+                        : selectedFileTagIds.size > 0
+                          ? `태그 필터 결과 (${files.length})`
+                          : `태그 미선택 (우측에서 파일 태그 선택)`}
+                    </span>
                   </span>
-                )
-              })}
+                  {Array.from(selectedFileTagIds).map((tid) => {
+                    const tag = tagMap.get(tid)
+                    if (!tag) return null
+                    const type = typeMap.get(tag.typeId)
+                    const color = tag.color || type?.color || '#3b82f6'
+                    return (
+                      <span
+                        key={`ft-${tid}`}
+                        style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
+                      >
+                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
+                        <span>{tag.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleFileTagFilter(tid)}
+                          className="text-zinc-400 hover:text-white ml-0.5"
+                          title="필터에서 제거"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )
+                  })}
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -1098,6 +1177,12 @@ export const FolderContents: React.FC = () => {
           .filter((item): item is { tag: NonNullable<typeof item.tag>; count: number } =>
             Boolean(item.tag)
           )
+          .sort((a, b) => {
+            const typeOrderA = typeMap.get(a.tag.typeId)?.order ?? 999
+            const typeOrderB = typeMap.get(b.tag.typeId)?.order ?? 999
+            if (typeOrderA !== typeOrderB) return typeOrderA - typeOrderB
+            return (a.tag.order ?? a.tag.createdAt) - (b.tag.order ?? b.tag.createdAt)
+          })
 
         return (
           <div className="shrink-0 min-h-[34px] px-3 py-1.5 border-t border-zinc-800/80 bg-zinc-900/50 flex flex-wrap items-center justify-between gap-2 text-xs">

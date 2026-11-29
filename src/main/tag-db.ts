@@ -7,6 +7,7 @@ import {
   Workspace,
   TagType,
   Tag,
+  TagScope,
   TagSlotPreset,
   VideoBookmark,
   TempTrashItem,
@@ -92,16 +93,46 @@ function createEmptySlots(): Record<number, string | null> {
 }
 
 const DEFAULT_TAG_TYPES: TagType[] = [
-  { id: 'type-place', name: '장소', color: '#3b82f6', order: 0 },
-  { id: 'type-time', name: '시간', color: '#10b981', order: 1 },
-  { id: 'type-general', name: '기타', color: '#a855f7', order: 2 }
+  { id: 'type-place', name: '장소', color: '#3b82f6', order: 0, scope: 'file' },
+  { id: 'type-time', name: '시간', color: '#10b981', order: 1, scope: 'file' },
+  { id: 'type-general', name: '기타', color: '#a855f7', order: 2, scope: 'file' }
 ]
+
+const DEFAULT_BOOKMARK_TAG_TYPES: TagType[] = [
+  { id: 'btype-scene', name: '장면', color: '#ef4444', order: 0, scope: 'bookmark' },
+  { id: 'btype-highlight', name: '하이라이트', color: '#f59e0b', order: 1, scope: 'bookmark' }
+]
+
+function normalizeTagTypesAndTags(
+  rawTypes: TagType[],
+  rawTags: Tag[]
+): { tagTypes: TagType[]; tags: Tag[] } {
+  const normalizedTypes: TagType[] = rawTypes.map((tt) => ({
+    ...tt,
+    scope: tt.scope === 'bookmark' ? 'bookmark' : 'file'
+  }))
+  if (!normalizedTypes.some((tt) => tt.scope !== 'bookmark')) {
+    normalizedTypes.push(...DEFAULT_TAG_TYPES.map((t) => ({ ...t })))
+  }
+  if (!normalizedTypes.some((tt) => tt.scope === 'bookmark')) {
+    normalizedTypes.push(...DEFAULT_BOOKMARK_TAG_TYPES.map((t) => ({ ...t })))
+  }
+  const typeScopeMap = new Map(normalizedTypes.map((tt) => [tt.id, tt.scope || 'file']))
+  const normalizedTags: Tag[] = rawTags.map((t) => ({
+    ...t,
+    scope: t.scope === 'bookmark' || t.scope === 'file' ? t.scope : typeScopeMap.get(t.typeId) || 'file'
+  }))
+  return { tagTypes: normalizedTypes, tags: normalizedTags }
+}
 
 function createDefaultDb(): TagDatabaseState {
   return {
     workspaces: [],
     activeWorkspaceId: null,
-    tagTypes: DEFAULT_TAG_TYPES.map((t) => ({ ...t })),
+    tagTypes: [
+      ...DEFAULT_TAG_TYPES.map((t) => ({ ...t })),
+      ...DEFAULT_BOOKMARK_TAG_TYPES.map((t) => ({ ...t }))
+    ],
     tags: [],
     fileTags: {},
     knownFiles: {},
@@ -154,15 +185,21 @@ export class TagDbService {
         const raw = fs.readFileSync(filePath, 'utf-8')
         const parsed = JSON.parse(raw)
         const base = createDefaultDb()
+        const rawTypes =
+          Array.isArray(parsed.tagTypes) && parsed.tagTypes.length > 0
+            ? parsed.tagTypes
+            : base.tagTypes
+        const rawTags = Array.isArray(parsed.tags) ? parsed.tags : []
+        const { tagTypes: normalizedTypes, tags: normalizedTags } = normalizeTagTypesAndTags(
+          rawTypes,
+          rawTags
+        )
         this.cache = {
           workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : [],
           activeWorkspaceId:
             typeof parsed.activeWorkspaceId === 'string' ? parsed.activeWorkspaceId : null,
-          tagTypes:
-            Array.isArray(parsed.tagTypes) && parsed.tagTypes.length > 0
-              ? parsed.tagTypes
-              : base.tagTypes,
-          tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+          tagTypes: normalizedTypes,
+          tags: normalizedTags,
           fileTags: parsed.fileTags && typeof parsed.fileTags === 'object' ? parsed.fileTags : {},
           knownFiles:
             parsed.knownFiles && typeof parsed.knownFiles === 'object' ? parsed.knownFiles : {},
@@ -439,14 +476,17 @@ export class TagDbService {
   }
 
   // --- Tag Types ---
-  public createTagType(name: string, color: string): TagType {
+  public createTagType(name: string, color: string, scope: TagScope = 'file'): TagType {
     const db = this.loadDb()
-    const maxOrder = db.tagTypes.reduce((m, t) => Math.max(m, t.order), -1)
+    const resolvedScope: TagScope = scope === 'bookmark' ? 'bookmark' : 'file'
+    const sameScopeTypes = db.tagTypes.filter((t) => (t.scope || 'file') === resolvedScope)
+    const maxOrder = sameScopeTypes.reduce((m, t) => Math.max(m, t.order), -1)
     const tagType: TagType = {
       id: `type-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: name.trim() || '새 타입',
       color: color || '#3b82f6',
-      order: maxOrder + 1
+      order: maxOrder + 1,
+      scope: resolvedScope
     }
     this.saveDb({
       ...db,
@@ -546,11 +586,16 @@ export class TagDbService {
   }
 
   // --- Tags ---
-  public createTag(name: string, typeId: string, color?: string): Tag {
+  public createTag(name: string, typeId: string, color?: string, scope?: TagScope): Tag {
     const db = this.loadDb()
-    const resolvedTypeId = db.tagTypes.some((t) => t.id === typeId)
-      ? typeId
-      : db.tagTypes[0]?.id || 'type-general'
+    const requestedScope: TagScope = scope === 'bookmark' ? 'bookmark' : 'file'
+    const matchedType = db.tagTypes.find((t) => t.id === typeId)
+    const fallbackType = db.tagTypes.find((t) => (t.scope || 'file') === requestedScope) || db.tagTypes[0]
+    const resolvedType = matchedType || fallbackType
+    const resolvedTypeId = resolvedType?.id || 'type-general'
+    const resolvedScope: TagScope =
+      resolvedType?.scope === 'bookmark' ? 'bookmark' : scope === 'bookmark' ? 'bookmark' : 'file'
+
     const sameTypeTags = db.tags.filter((t) => t.typeId === resolvedTypeId)
     const maxOrder = sameTypeTags.reduce(
       (max, t, idx) => Math.max(max, typeof t.order === 'number' ? t.order : idx),
@@ -562,6 +607,7 @@ export class TagDbService {
       typeId: resolvedTypeId,
       ...(color ? { color } : {}),
       order: maxOrder + 1,
+      scope: resolvedScope,
       createdAt: Date.now()
     }
     this.saveDb({
@@ -576,6 +622,7 @@ export class TagDbService {
   ): Tag[] {
     const db = this.loadDb()
     const updateMap = new Map(updates.map((u) => [u.id, u]))
+    const typeScopeMap = new Map(db.tagTypes.map((tt) => [tt.id, tt.scope || 'file']))
     const nextTags = db.tags
       .map((t) => {
         const patch = updateMap.get(t.id)
@@ -583,7 +630,8 @@ export class TagDbService {
         return {
           ...t,
           typeId: patch.typeId,
-          order: patch.order
+          order: patch.order,
+          scope: typeScopeMap.get(patch.typeId) || t.scope || 'file'
         }
       })
       .sort((a, b) => {
@@ -827,6 +875,38 @@ export class TagDbService {
     }
 
     return updatedPaths
+  }
+
+  /**
+   * Atomically restore an exact snapshot of fileTags across one or more files (for Undo/Redo).
+   */
+  public restoreFileTagsSnapshot(
+    entries: { file: FileEntry; tagIds: string[] }[]
+  ): boolean {
+    const db = this.loadDb()
+    if (!entries || entries.length === 0) return false
+
+    const nextFileTags = { ...db.fileTags }
+    const nextKnownFiles = { ...db.knownFiles }
+    const validTagIds = new Set(db.tags.map((t) => t.id))
+
+    for (const item of entries) {
+      const key = normalizePathKey(item.file.path)
+      nextKnownFiles[key] = item.file
+      const filtered = Array.from(new Set(item.tagIds.filter((tid) => validTagIds.has(tid))))
+      if (filtered.length > 0) {
+        nextFileTags[key] = filtered
+      } else {
+        delete nextFileTags[key]
+      }
+    }
+
+    this.saveDb({
+      ...db,
+      fileTags: nextFileTags,
+      knownFiles: nextKnownFiles
+    })
+    return true
   }
 
   // --- Tag Slots & Presets ---
@@ -1112,6 +1192,42 @@ export class TagDbService {
       fingerprintMetadata: nextFingerprintMeta
     })
     return { appliedTag, bookmark: updatedBookmark }
+  }
+
+  /**
+   * Atomically set the exact tagIds array on a bookmark (for Undo/Redo).
+   */
+  public setBookmarkTags(
+    filePath: string,
+    bookmarkId: string,
+    tagIds: string[]
+  ): VideoBookmark | null {
+    const db = this.loadDb()
+    const key = normalizePathKey(filePath)
+    const list = db.bookmarks[key]
+    if (!list) return null
+
+    const target = list.find((b) => b.id === bookmarkId)
+    if (!target) return null
+
+    const validTagIds = new Set(db.tags.map((t) => t.id))
+    const cleaned = Array.from(new Set(tagIds.filter((tid) => validTagIds.has(tid))))
+    const updatedBookmark: VideoBookmark = {
+      ...target,
+      ...(cleaned.length > 0 ? { tagIds: cleaned } : {})
+    }
+    if (cleaned.length === 0) {
+      delete updatedBookmark.tagIds
+    }
+
+    this.saveDb({
+      ...db,
+      bookmarks: {
+        ...db.bookmarks,
+        [key]: list.map((b) => (b.id === bookmarkId ? updatedBookmark : b))
+      }
+    })
+    return updatedBookmark
   }
 
   // --- Custom Video Thumbnails ---

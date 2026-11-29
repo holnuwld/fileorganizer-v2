@@ -224,7 +224,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="pt-4 border-t border-zinc-800">
                   <div className="flex items-center justify-between mb-1">
                     <h3 className="font-semibold text-zinc-200">
-                      3단계 시간 건너뛰기 (Seek) 초 및 단축키 설정
+                      5단계 시간/프레임 건너뛰기 (Seek) 및 단축키 설정
                     </h3>
                     {recordingKey && (
                       <span className="text-[11px] font-medium text-amber-400 animate-pulse bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
@@ -233,25 +233,39 @@ export const SettingsModal: React.FC = () => {
                     )}
                   </div>
                   <p className="text-xs text-zinc-400 mb-4">
-                    동영상 탐색 시 이동할 시간(초)과 뒤로/앞으로 단축키 자체를 원하는 키로 설정할 수 있습니다.
+                    프레임 단위 이동(1단계)과 4단계 초 단위 탐색(기본 화살표 ←/→ ±5초 포함)의 이동량과 단축키를 설정합니다.
                   </p>
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                     {[
                       {
-                        label: 'X초 (기본 5초)',
+                        label: '프레임 단위 (기본 1f)',
+                        secField: 'seekFrames',
+                        secVal: settings.seekFrames ?? 1,
+                        unit: '프레임',
+                        min: 1,
+                        max: 30,
+                        backKey: 'seekBackFrame',
+                        backDefault: ',',
+                        fwdKey: 'seekForwardFrame',
+                        fwdDefault: '.'
+                      },
+                      {
+                        label: '1단계 (기본 ±5초)',
                         secField: 'seekSecCtrl',
                         secVal: settings.seekSecCtrl,
+                        unit: '초',
                         min: 1,
                         max: 60,
                         backKey: 'seekBackX',
-                        backDefault: 'Ctrl+ArrowLeft',
+                        backDefault: 'ArrowLeft',
                         fwdKey: 'seekForwardX',
-                        fwdDefault: 'Ctrl+ArrowRight'
+                        fwdDefault: 'ArrowRight'
                       },
                       {
-                        label: 'Y초 (기본 15초)',
+                        label: '2단계 (기본 ±15초)',
                         secField: 'seekSecShift',
                         secVal: settings.seekSecShift,
+                        unit: '초',
                         min: 1,
                         max: 180,
                         backKey: 'seekBackY',
@@ -260,14 +274,27 @@ export const SettingsModal: React.FC = () => {
                         fwdDefault: 'Shift+ArrowRight'
                       },
                       {
-                        label: 'Z초 (기본 60초)',
+                        label: '3단계 (기본 ±60초)',
                         secField: 'seekSecCtrlAlt',
                         secVal: settings.seekSecCtrlAlt,
+                        unit: '초',
                         min: 5,
                         max: 600,
                         backKey: 'seekBackZ',
-                        backDefault: 'Ctrl+Alt+ArrowLeft',
+                        backDefault: 'Alt+ArrowLeft',
                         fwdKey: 'seekForwardZ',
+                        fwdDefault: 'Alt+ArrowRight'
+                      },
+                      {
+                        label: '4단계 (기본 ±180초)',
+                        secField: 'seekSecExtra',
+                        secVal: settings.seekSecExtra ?? 180,
+                        unit: '초',
+                        min: 10,
+                        max: 1800,
+                        backKey: 'seekBackW',
+                        backDefault: 'Ctrl+Alt+ArrowLeft',
+                        fwdKey: 'seekForwardW',
                         fwdDefault: 'Ctrl+Alt+ArrowRight'
                       }
                     ].map((tier) => {
@@ -280,26 +307,29 @@ export const SettingsModal: React.FC = () => {
                       return (
                         <div
                           key={tier.secField}
-                          className="bg-zinc-800/50 p-3 rounded-lg border border-zinc-800 space-y-2"
+                          className="bg-zinc-800/50 p-2.5 rounded-lg border border-zinc-800 space-y-2"
                         >
-                          <label className="block text-xs text-zinc-300 font-medium">
+                          <label className="block text-[11px] text-zinc-300 font-medium">
                             {tier.label}
                           </label>
-                          <input
-                            type="number"
-                            min={tier.min}
-                            max={tier.max}
-                            value={tier.secVal}
-                            onChange={(e) => handleUpdate(tier.secField, Number(e.target.value))}
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-sm text-zinc-100"
-                          />
-                          <div className="space-y-1 pt-1 border-t border-zinc-800/80 text-[11px]">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={tier.min}
+                              max={tier.max}
+                              value={tier.secVal}
+                              onChange={(e) => handleUpdate(tier.secField, Number(e.target.value))}
+                              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs text-zinc-100"
+                            />
+                            <span className="text-[10px] text-zinc-400 shrink-0">{tier.unit}</span>
+                          </div>
+                          <div className="space-y-1 pt-1 border-t border-zinc-800/80 text-[10px]">
                             <div className="flex items-center justify-between gap-1">
                               <span className="text-zinc-400 shrink-0">뒤로</span>
                               <button
                                 type="button"
                                 onClick={() => setRecordingKey(tier.backKey)}
-                                className={`px-2 py-0.5 rounded font-mono truncate max-w-[125px] border transition ${
+                                className={`px-1.5 py-0.5 rounded font-mono truncate max-w-[115px] border transition ${
                                   recordingKey === tier.backKey
                                     ? 'bg-amber-500 text-black border-amber-400'
                                     : 'bg-zinc-900 text-zinc-200 border-zinc-700 hover:border-blue-500'
@@ -314,7 +344,7 @@ export const SettingsModal: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setRecordingKey(tier.fwdKey)}
-                                className={`px-2 py-0.5 rounded font-mono truncate max-w-[125px] border transition ${
+                                className={`px-1.5 py-0.5 rounded font-mono truncate max-w-[115px] border transition ${
                                   recordingKey === tier.fwdKey
                                     ? 'bg-amber-500 text-black border-amber-400'
                                     : 'bg-zinc-900 text-zinc-200 border-zinc-700 hover:border-blue-500'
@@ -450,20 +480,26 @@ export const SettingsModal: React.FC = () => {
                         { id: 'refresh', label: '폴더 내용 새로고침 (기본: F5)' },
                         {
                           id: 'assignNextSlot',
-                          label: '선택 폴더 타겟 빈 슬롯 순서대로 배치 (기본: Ctrl+ArrowUp)'
+                          label: '선택 폴더 타겟 빈 슬롯 순서대로 배치 (기본: Ctrl+Shift+ArrowUp)'
                         },
                         { id: 'undo', label: '실행 취소 Undo (기본: Ctrl+Z)' },
+                        { id: 'redo', label: '다시 실행 Redo (기본: Ctrl+Y)' },
                         { id: 'playPause', label: '동영상 재생 / 일시정지 (기본: Space)' },
                         { id: 'muteToggle', label: '음소거 토글 (기본: M)' },
-                        { id: 'bookmark', label: '동영상 북마크 시작 / 위치 저장 (기본: B)' },
-                        { id: 'bookmarkEnd', label: '동영상 북마크 종료 지정 (기본: N)' },
+                        { id: 'bookmarkNew', label: '새 북마크 추가 + 시작지점 설정 (기본: V)' },
+                        { id: 'bookmark', label: '동영상 북마크 시작지점 설정/변경 (기본: B)' },
+                        { id: 'bookmarkEnd', label: '동영상 북마크 종료지점 설정/변경 (기본: N)' },
                         { id: 'setThumbnail', label: '현재 화면으로 썸네일 지정 (기본: T)' },
-                        { id: 'seekBackX', label: '동영상 X초 뒤로 건너뛰기 (기본: Ctrl+ArrowLeft)' },
-                        { id: 'seekForwardX', label: '동영상 X초 앞으로 건너뛰기 (기본: Ctrl+ArrowRight)' },
-                        { id: 'seekBackY', label: '동영상 Y초 뒤로 건너뛰기 (기본: Shift+ArrowLeft)' },
-                        { id: 'seekForwardY', label: '동영상 Y초 앞으로 건너뛰기 (기본: Shift+ArrowRight)' },
-                        { id: 'seekBackZ', label: '동영상 Z초 뒤로 건너뛰기 (기본: Ctrl+Alt+ArrowLeft)' },
-                        { id: 'seekForwardZ', label: '동영상 Z초 앞으로 건너뛰기 (기본: Ctrl+Alt+ArrowRight)' },
+                        { id: 'seekBackFrame', label: '동영상 프레임 단위 뒤로 이동 (기본: ,)' },
+                        { id: 'seekForwardFrame', label: '동영상 프레임 단위 앞으로 이동 (기본: .)' },
+                        { id: 'seekBackX', label: '동영상 1단계 뒤로 건너뛰기 (기본: ArrowLeft)' },
+                        { id: 'seekForwardX', label: '동영상 1단계 앞으로 건너뛰기 (기본: ArrowRight)' },
+                        { id: 'seekBackY', label: '동영상 2단계 뒤로 건너뛰기 (기본: Shift+ArrowLeft)' },
+                        { id: 'seekForwardY', label: '동영상 2단계 앞으로 건너뛰기 (기본: Shift+ArrowRight)' },
+                        { id: 'seekBackZ', label: '동영상 3단계 뒤로 건너뛰기 (기본: Alt+ArrowLeft)' },
+                        { id: 'seekForwardZ', label: '동영상 3단계 앞으로 건너뛰기 (기본: Alt+ArrowRight)' },
+                        { id: 'seekBackW', label: '동영상 4단계 뒤로 건너뛰기 (기본: Ctrl+Alt+ArrowLeft)' },
+                        { id: 'seekForwardW', label: '동영상 4단계 앞으로 건너뛰기 (기본: Ctrl+Alt+ArrowRight)' },
                         { id: 'deleteToTrash', label: '임시휴지통으로 이동 (기본: Delete)' },
                         { id: 'reindex', label: '워크스페이스 파일 다시 색인 (기본: Ctrl+Shift+R)' },
                         { id: 'toggleMode', label: '파일 이동 / 태그 관리 모드 전환 (기본: Ctrl+M)' }

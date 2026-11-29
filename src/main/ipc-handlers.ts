@@ -19,6 +19,7 @@ import {
   IndexResult,
   TagType,
   Tag,
+  TagScope,
   TagSlotPreset,
   VideoBookmark,
   TempTrashItem,
@@ -379,8 +380,8 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'tagType:create',
-    async (_event, name: string, color: string): Promise<TagType> => {
-      return tagDbService.createTagType(name, color)
+    async (_event, name: string, color: string, scope?: TagScope): Promise<TagType> => {
+      return tagDbService.createTagType(name, color, scope)
     }
   )
 
@@ -408,8 +409,8 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'tag:create',
-    async (_event, name: string, typeId: string, color?: string): Promise<Tag> => {
-      return tagDbService.createTag(name, typeId, color)
+    async (_event, name: string, typeId: string, color?: string, scope?: TagScope): Promise<Tag> => {
+      return tagDbService.createTag(name, typeId, color, scope)
     }
   )
 
@@ -459,6 +460,13 @@ export function registerIpcHandlers(): void {
       typeId: string
     ): Promise<{ appliedTag: Tag | null; updatedPaths: string[] }> => {
       return tagDbService.cycleTagTypeOnFiles(files, typeId)
+    }
+  )
+
+  ipcMain.handle(
+    'tag:restoreFileTagsSnapshot',
+    async (_event, entries: { file: FileEntry; tagIds: string[] }[]): Promise<boolean> => {
+      return tagDbService.restoreFileTagsSnapshot(entries)
     }
   )
 
@@ -543,6 +551,18 @@ export function registerIpcHandlers(): void {
       typeId: string
     ): Promise<{ appliedTag: Tag | null; bookmark: VideoBookmark | null }> => {
       return tagDbService.cycleTagTypeOnBookmark(filePath, bookmarkId, typeId)
+    }
+  )
+
+  ipcMain.handle(
+    'bookmark:setTags',
+    async (
+      _event,
+      filePath: string,
+      bookmarkId: string,
+      tagIds: string[]
+    ): Promise<VideoBookmark | null> => {
+      return tagDbService.setBookmarkTags(filePath, bookmarkId, tagIds)
     }
   )
 
