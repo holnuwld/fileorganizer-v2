@@ -29,7 +29,7 @@ import {
   ClipboardPaste
 } from 'lucide-react'
 import { useExplorerStore, SortColumn, getEntrySelectionKey } from '../store/useExplorerStore'
-import { useTagStore, normalizePathKey } from '../store/useTagStore'
+import { useTagStore, normalizePathKey, computeFolderTagStatusMap } from '../store/useTagStore'
 import { useSettingsStore } from '../store/useSettingsStore'
 import { FileEntry, TagType, Tag } from '../types'
 
@@ -110,6 +110,8 @@ export const FolderContents: React.FC = () => {
     tagTypes,
     fileTags,
     bookmarks,
+    indexedFiles,
+    activeWorkspaceId,
     selectedFileTagIds,
     selectedBookmarkTagIds,
     showUntaggedOnly,
@@ -173,6 +175,10 @@ export const FolderContents: React.FC = () => {
 
   const tagMap = React.useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const typeMap = React.useMemo(() => new Map(tagTypes.map((t) => [t.id, t])), [tagTypes])
+  const folderTagStatusMap = React.useMemo(
+    () => computeFolderTagStatusMap(indexedFiles, activeWorkspaceId, fileTags, tempTrash),
+    [indexedFiles, activeWorkspaceId, fileTags, tempTrash]
+  )
 
   // Close context menu on outside click, Escape, or scroll
   useEffect(() => {
@@ -552,7 +558,28 @@ export const FolderContents: React.FC = () => {
   }
 
   const getFileIcon = (file: FileEntry) => {
-    if (file.isDirectory) return <Folder className="w-4 h-4 text-amber-400 shrink-0" />
+    if (file.isDirectory) {
+      const folderStatus = folderTagStatusMap.get(normalizePathKey(file.path))
+      const badgeState = folderStatus?.state ?? 'none'
+      const badgeTitle =
+        badgeState === 'complete'
+          ? `태그 완료 (${folderStatus!.tagged}/${folderStatus!.total})`
+          : badgeState === 'partial'
+            ? `일부 태그 (${folderStatus!.tagged}/${folderStatus!.total})`
+            : undefined
+      return (
+        <span className="relative inline-flex shrink-0" title={badgeTitle}>
+          <Folder className="w-4 h-4 text-amber-400 shrink-0" />
+          {badgeState !== 'none' && (
+            <span
+              className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-1 ring-zinc-950 ${
+                badgeState === 'complete' ? 'bg-blue-500' : 'bg-amber-400'
+              }`}
+            />
+          )}
+        </span>
+      )
+    }
     if (file.type === 'image') return <ImageIcon className="w-4 h-4 text-emerald-400 shrink-0" />
     if (file.type === 'video') return <VideoIcon className="w-4 h-4 text-purple-400 shrink-0" />
     return <FileIcon className="w-4 h-4 text-zinc-400 shrink-0" />
@@ -1388,7 +1415,31 @@ export const FolderContents: React.FC = () => {
                     className="relative bg-zinc-950/60 flex items-center justify-center overflow-hidden"
                   >
                     {file.isDirectory ? (
-                      <Folder className="w-10 h-10 text-amber-400/80" />
+                      (() => {
+                        const folderStatus = folderTagStatusMap.get(normalizePathKey(file.path))
+                        const badgeState = folderStatus?.state ?? 'none'
+                        const badgeTitle =
+                          badgeState === 'complete'
+                            ? `태그 완료 (${folderStatus!.tagged}/${folderStatus!.total})`
+                            : badgeState === 'partial'
+                              ? `일부 태그 (${folderStatus!.tagged}/${folderStatus!.total})`
+                              : undefined
+                        return (
+                          <div
+                            className="relative inline-flex items-center justify-center"
+                            title={badgeTitle}
+                          >
+                            <Folder className="w-10 h-10 text-amber-400/80" />
+                            {badgeState !== 'none' && (
+                              <span
+                                className={`absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-zinc-950 shadow ${
+                                  badgeState === 'complete' ? 'bg-blue-500' : 'bg-amber-400'
+                                }`}
+                              />
+                            )}
+                          </div>
+                        )
+                      })()
                     ) : file.type === 'image' ? (
                       <img
                         src={mediaSrc}
@@ -1410,15 +1461,18 @@ export const FolderContents: React.FC = () => {
                       <FileIcon className="w-8 h-8 text-zinc-500" />
                     )}
 
-                    {/* Checked TagTypes overlay: top-left, one line per TagType */}
+                    {/* Checked TagTypes overlay: top-left, one compact line per TagType */}
                     {checkedTagRows.length > 0 && (
                       <div
                         className={`absolute top-1 left-1 ${
                           remainingDotTags.length > 0 ? 'right-9' : 'right-1'
-                        } flex flex-col items-start gap-0.5 pointer-events-none z-10 overflow-hidden max-h-[calc(100%-1.5rem)]`}
+                        } flex flex-col items-start gap-[2px] pointer-events-none z-10 overflow-hidden max-h-[calc(100%-1.5rem)]`}
                       >
                         {checkedTagRows.map(({ type: tt, tags: rowTags }) => (
-                          <div key={tt.id} className="flex flex-wrap items-center gap-0.5 max-w-full">
+                          <div
+                            key={tt.id}
+                            className="flex flex-wrap items-center gap-[2px] max-w-full"
+                          >
                             {rowTags.map((tag) => {
                               const tColor = tag.color || tt.color || '#3b82f6'
                               return (
@@ -1426,14 +1480,10 @@ export const FolderContents: React.FC = () => {
                                   key={tag.id}
                                   style={{
                                     borderColor: `${tColor}cc`,
-                                    backgroundColor: 'rgba(9, 9, 11, 0.82)'
+                                    backgroundColor: 'rgba(9, 9, 11, 0.84)'
                                   }}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] leading-tight font-medium text-zinc-100 shadow max-w-full"
+                                  className="inline-flex items-center px-1 py-0 rounded border text-[9.5px] leading-[13px] font-medium text-zinc-100 shadow max-w-full"
                                 >
-                                  <span
-                                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                                    style={{ backgroundColor: tColor }}
-                                  />
                                   <span className="truncate">{tag.name}</span>
                                 </span>
                               )

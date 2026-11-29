@@ -4,7 +4,16 @@
 
 ---
 
-## 🌟 v2.7.2 주요 기능 (What's New & Key Features)
+## 🌟 v2.8.0 주요 기능 (What's New & Key Features)
+
+### v2.8.0 신규 기능 & 성능 개선
+- **폴더 아이콘 태그 완료 상태 배지 (파랑/노랑)**:
+  - 워크스페이스 색인(`indexedFiles`) 기반으로 하위 미디어 파일(사진·동영상, 하위 폴더 재귀 포함·임시휴지통 제외)의 태그 상태를 실시간 집계합니다.
+  - 좌측 폴더 트리·워크스페이스 목록·탐색기 폴더 아이콘 우상단에 **모든 파일 태그 완료 시 파란색**, **일부만 태그 시 노란색** 배지를 표시합니다.
+- **미리보기 마우스 오버 썸네일 즉시 표시 (스프라이트 시트 선행 추출)**:
+  - 동영상을 열면 백그라운드 FFmpeg 1회 호출(`GET /thumb-strip`)로 다중 프레임 스프라이트 시트를 선행 생성해 캐시하며, 마우스 오버 시 **대기 시간 없이(0ms) 즉시** 프레임을 전환합니다. (초기 워밍업 중에도 `fastSeek()` + `-noaccurate_seek` 적용)
+- **썸네일 좌상단 태그 배지 컴팩트화**:
+  - 썸네일에 표시되는 태그에서 원형 아이콘을 제거해 텍스트만 깔끔하게 표시하고, 배지 간격과 패딩을 줄여 더 많은 태그를 한눈에 볼 수 있습니다.
 
 ### v2.7.2 신규 기능
 - **태그 타입 체크 시 썸네일 좌상단 줄바꿈 표시**:
@@ -144,11 +153,11 @@
 
 ## 📦 다운로드 (Download)
 
-설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.7.2-windows-x64.zip`)을 제공합니다:
+설치 없이 바로 사용할 수 있는 무설치 포터블 버전(`fast-media-organizer-v2.8.0-windows-x64.zip`)을 제공합니다:
 
-👉 **[최신 릴리스 다운로드 (v2.7.2)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
+👉 **[최신 릴리스 다운로드 (v2.8.0)](https://github.com/holnuwld/fileorganizer-v2/releases/latest)**
 
-1. 위 링크에서 `fast-media-organizer-v2.7.2-windows-x64.zip`을 다운로드합니다.
+1. 위 링크에서 `fast-media-organizer-v2.8.0-windows-x64.zip`을 다운로드합니다.
 2. 압축을 풀고 `fast-media-organizer.exe`를 실행하면 바로 사용할 수 있습니다.
 
 ---

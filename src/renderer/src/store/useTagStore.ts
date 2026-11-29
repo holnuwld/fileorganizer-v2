@@ -8,6 +8,7 @@ import {
   TagSlotPreset,
   VideoBookmark,
   IndexedFileEntry,
+  TempTrashItem,
   TagDatabaseState,
   IndexResult,
   EmptyTrashResult
@@ -22,6 +23,75 @@ import { useUndoStore, registerUndoTagHooks } from './useUndoStore'
 import { normalizePathKey } from '../utils/pathKey'
 
 export { normalizePathKey }
+
+export type FolderTagStatus = {
+  total: number
+  tagged: number
+  state: 'none' | 'partial' | 'complete'
+}
+
+/**
+ * Aggregates recursive tag completion status per folder across indexed workspace media files.
+ * Excludes non-media files and files currently in temporary trash.
+ */
+export function computeFolderTagStatusMap(
+  indexedFiles: Record<string, IndexedFileEntry[]>,
+  activeWorkspaceId: string | null,
+  fileTags: Record<string, string[]>,
+  tempTrash: TempTrashItem[]
+): Map<string, FolderTagStatus> {
+  const counts = new Map<string, { total: number; tagged: number }>()
+  const trashSet = new Set(tempTrash.map((item) => normalizePathKey(item.path)))
+  const seenFiles = new Set<string>()
+
+  const orderedWsIds: string[] = []
+  if (activeWorkspaceId && indexedFiles[activeWorkspaceId]) {
+    orderedWsIds.push(activeWorkspaceId)
+  }
+  for (const wsId of Object.keys(indexedFiles)) {
+    if (wsId !== activeWorkspaceId) orderedWsIds.push(wsId)
+  }
+
+  for (const wsId of orderedWsIds) {
+    const entries = indexedFiles[wsId] || []
+    for (const file of entries) {
+      if (file.isDirectory || (file.type !== 'image' && file.type !== 'video')) continue
+      const key = normalizePathKey(file.path)
+      if (!key || seenFiles.has(key) || trashSet.has(key)) continue
+      seenFiles.add(key)
+
+      const isTagged = (fileTags[key]?.length ?? 0) > 0
+      let cur = key
+      while (true) {
+        const lastSep = cur.lastIndexOf('\\')
+        if (lastSep <= 0) break
+        let parent = cur.slice(0, lastSep)
+        if (/^[a-z]:$/i.test(parent)) {
+          parent = `${parent}\\`
+        }
+        const prev = counts.get(parent)
+        if (prev) {
+          prev.total += 1
+          if (isTagged) prev.tagged += 1
+        } else {
+          counts.set(parent, { total: 1, tagged: isTagged ? 1 : 0 })
+        }
+        if (/^[a-z]:\\$/i.test(parent)) break
+        cur = parent
+      }
+    }
+  }
+
+  const result = new Map<string, FolderTagStatus>()
+  for (const [folderKey, { total, tagged }] of counts.entries()) {
+    result.set(folderKey, {
+      total,
+      tagged,
+      state: total > 0 && tagged === total ? 'complete' : tagged > 0 ? 'partial' : 'none'
+    })
+  }
+  return result
+}
 
 export const TAG_TYPE_SLOT_PREFIX = 'type:'
 

@@ -75,10 +75,20 @@ export const MediaPreview: React.FC = () => {
     barWidth?: number
   } | null>(null)
   const [hoverThumbUrl, setHoverThumbUrl] = useState<string | null>(null)
+  const [hoverSprite, setHoverSprite] = useState<{
+    url: string
+    cols: number
+    rows: number
+    count: number
+    cellW: number
+    cellH: number
+  } | null>(null)
   const hoverThumbCacheRef = useRef<Map<number, string>>(new Map())
   const hoverVideoRef = useRef<HTMLVideoElement | null>(null)
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hoverAbortRef = useRef<AbortController | null>(null)
+  const spriteAbortRef = useRef<AbortController | null>(null)
+  const hoverSpriteUrlRef = useRef<string | null>(null)
 
   // Bookmark range pending state
   const [pendingRangeStart, setPendingRangeStart] = useState<number | null>(null)
@@ -145,6 +155,13 @@ export const MediaPreview: React.FC = () => {
     setVideoError(null)
     setHoverSeekInfo(null)
     setHoverThumbUrl(null)
+    if (hoverSpriteUrlRef.current?.startsWith('blob:')) {
+      URL.revokeObjectURL(hoverSpriteUrlRef.current)
+    }
+    hoverSpriteUrlRef.current = null
+    setHoverSprite(null)
+    spriteAbortRef.current?.abort()
+    spriteAbortRef.current = null
     hoverThumbCacheRef.current.forEach((url) => {
       if (url.startsWith('blob:')) URL.revokeObjectURL(url)
     })
@@ -610,6 +627,12 @@ export const MediaPreview: React.FC = () => {
   useEffect(() => {
     const cache = hoverThumbCacheRef.current
     return () => {
+      spriteAbortRef.current?.abort()
+      spriteAbortRef.current = null
+      if (hoverSpriteUrlRef.current?.startsWith('blob:')) {
+        URL.revokeObjectURL(hoverSpriteUrlRef.current)
+      }
+      hoverSpriteUrlRef.current = null
       cache.forEach((url) => {
         if (url.startsWith('blob:')) URL.revokeObjectURL(url)
       })
@@ -617,7 +640,70 @@ export const MediaPreview: React.FC = () => {
     }
   }, [])
 
-  // Timeline & viewport hover thumbnail generator (offscreen HW <video> canvas OR /thumb FFmpeg endpoint)
+  // Prefetch a multi-frame sprite sheet once per video so playbar hover is instantaneous (0ms)
+  useEffect(() => {
+    spriteAbortRef.current?.abort()
+    spriteAbortRef.current = null
+
+    if (
+      !selectedFile ||
+      selectedFile.type !== 'video' ||
+      isProbing ||
+      videoError ||
+      effectiveDuration <= 0 ||
+      !probeInfo?.streamUrl
+    ) {
+      return
+    }
+
+    let cancelled = false
+    const ac = new AbortController()
+    spriteAbortRef.current = ac
+
+    const count =
+      effectiveDuration >= 120
+        ? 36
+        : effectiveDuration >= 20
+          ? 24
+          : Math.max(4, Math.min(16, Math.ceil(effectiveDuration * 2)))
+
+    const prefetchSprite = async () => {
+      try {
+        const origin = new URL(probeInfo.streamUrl!).origin
+        const stripUrl = `${origin}/thumb-strip?path=${encodeURIComponent(selectedFile.path)}&duration=${effectiveDuration.toFixed(2)}&count=${count}`
+        const resp = await fetch(stripUrl, { signal: ac.signal })
+        if (!resp.ok || cancelled) return
+        const cols = Number(resp.headers.get('X-Strip-Cols')) || Math.min(6, count)
+        const rows = Number(resp.headers.get('X-Strip-Rows')) || Math.ceil(count / cols)
+        const resCount = Number(resp.headers.get('X-Strip-Count')) || count
+        const cellW = Number(resp.headers.get('X-Strip-Cell-W')) || 160
+        const cellH = Number(resp.headers.get('X-Strip-Cell-H')) || 90
+        const blob = await resp.blob()
+        if (cancelled || blob.size === 0) return
+        const objUrl = URL.createObjectURL(blob)
+        if (cancelled) {
+          URL.revokeObjectURL(objUrl)
+          return
+        }
+        if (hoverSpriteUrlRef.current?.startsWith('blob:')) {
+          URL.revokeObjectURL(hoverSpriteUrlRef.current)
+        }
+        hoverSpriteUrlRef.current = objUrl
+        setHoverSprite({ url: objUrl, cols, rows, count: resCount, cellW, cellH })
+      } catch {
+        // aborted or strip endpoint unavailable; single-frame fallback handles preview
+      }
+    }
+
+    void prefetchSprite()
+
+    return () => {
+      cancelled = true
+      ac.abort()
+    }
+  }, [selectedFile?.path, selectedFile?.type, isProbing, videoError, effectiveDuration, probeInfo?.streamUrl])
+
+  // Timeline & viewport hover thumbnail fallback while sprite sheet is still warming up
   useEffect(() => {
     if (hoverTimerRef.current) {
       clearTimeout(hoverTimerRef.current)
@@ -625,6 +711,10 @@ export const MediaPreview: React.FC = () => {
     }
     hoverAbortRef.current?.abort()
     hoverAbortRef.current = null
+
+    if (hoverSprite) {
+      return
+    }
 
     if (
       hoverBucket === null ||
@@ -747,10 +837,14 @@ export const MediaPreview: React.FC = () => {
           if (!cancelled) {
             void fetchViaFfmpegThumb()
           }
-        }, 500)
+        }, 350)
 
         try {
-          hv.currentTime = hoverBucket
+          if (typeof hv.fastSeek === 'function') {
+            hv.fastSeek(hoverBucket)
+          } else {
+            hv.currentTime = hoverBucket
+          }
         } catch {
           cleanupSeek()
           void fetchViaFfmpegThumb()
@@ -758,7 +852,7 @@ export const MediaPreview: React.FC = () => {
       } else {
         void fetchViaFfmpegThumb()
       }
-    }, 40)
+    }, 20)
 
     return () => {
       cancelled = true
@@ -778,6 +872,7 @@ export const MediaPreview: React.FC = () => {
     }
   }, [
     hoverBucket,
+    hoverSprite,
     selectedFile?.path,
     selectedFile?.type,
     activeDecodeMode,
@@ -1327,7 +1422,29 @@ export const MediaPreview: React.FC = () => {
                       <>
                         <div className="w-40 rounded-lg overflow-hidden bg-zinc-950 border border-zinc-700/90 shadow-2xl">
                           <div className="w-full h-[90px] bg-black flex items-center justify-center overflow-hidden">
-                            {hoverThumbUrl ? (
+                            {hoverSprite ? (
+                              (() => {
+                                const idx = Math.max(
+                                  0,
+                                  Math.min(
+                                    hoverSprite.count - 1,
+                                    Math.floor(hoverSeekInfo.ratio * hoverSprite.count)
+                                  )
+                                )
+                                const col = idx % hoverSprite.cols
+                                const row = Math.floor(idx / hoverSprite.cols)
+                                return (
+                                  <div
+                                    className="w-[160px] h-[90px] bg-black bg-no-repeat"
+                                    style={{
+                                      backgroundImage: `url("${hoverSprite.url}")`,
+                                      backgroundSize: `${hoverSprite.cols * 160}px ${hoverSprite.rows * 90}px`,
+                                      backgroundPosition: `-${col * 160}px -${row * 90}px`
+                                    }}
+                                  />
+                                )
+                              })()
+                            ) : hoverThumbUrl ? (
                               <img
                                 src={hoverThumbUrl}
                                 alt="미리보기"

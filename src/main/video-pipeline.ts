@@ -225,6 +225,11 @@ export class VideoPipelineService {
   private activeProcesses = new Set<ChildProcess>()
   private probeCache = new Map<string, ProbeCacheEntry>()
   private readonly maxCacheEntries = 128
+  private thumbStripCache = new Map<
+    string,
+    { buf: Buffer; cols: number; rows: number; count: number; cellW: number; cellH: number }
+  >()
+  private readonly maxStripCacheEntries = 24
   private ffmpegPath: string | null = null
   private ffprobePath: string | null = null
 
@@ -433,6 +438,11 @@ export class VideoPipelineService {
       '-hide_banner',
       '-loglevel',
       'error',
+      '-noaccurate_seek',
+      '-probesize',
+      '65536',
+      '-analyzeduration',
+      '100000',
       '-ss',
       seekSec.toFixed(3),
       '-i',
@@ -573,10 +583,226 @@ export class VideoPipelineService {
     })
   }
 
+  private handleThumbStripRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    reqUrl: URL
+  ): void {
+    const filePath = reqUrl.searchParams.get('path') || ''
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404)
+      res.end('File not found')
+      return
+    }
+
+    const ffmpeg = this.getFfmpegPath()
+    if (!ffmpeg || !fs.existsSync(ffmpeg)) {
+      res.writeHead(500)
+      res.end('FFmpeg binary not available')
+      return
+    }
+
+    const rawCount = Math.round(Number(reqUrl.searchParams.get('count') || '24'))
+    const count = Number.isFinite(rawCount) ? Math.max(4, Math.min(36, rawCount)) : 24
+    const cols = Math.min(6, count)
+    const rows = Math.ceil(count / cols)
+    const cellW = 160
+    const cellH = 90
+
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'private, max-age=300',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers':
+          'X-Strip-Cols, X-Strip-Rows, X-Strip-Count, X-Strip-Cell-W, X-Strip-Cell-H',
+        'X-Strip-Cols': String(cols),
+        'X-Strip-Rows': String(rows),
+        'X-Strip-Count': String(count),
+        'X-Strip-Cell-W': String(cellW),
+        'X-Strip-Cell-H': String(cellH)
+      })
+      res.end()
+      return
+    }
+
+    let statKey = filePath
+    try {
+      const st = fs.statSync(filePath)
+      statKey = `${filePath}:${st.size}:${st.mtimeMs}:${count}`
+    } catch {
+      statKey = `${filePath}:${count}`
+    }
+
+    const cached = this.thumbStripCache.get(statKey)
+    if (cached) {
+      this.thumbStripCache.delete(statKey)
+      this.thumbStripCache.set(statKey, cached)
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Content-Length': String(cached.buf.length),
+        'Cache-Control': 'private, max-age=300',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers':
+          'X-Strip-Cols, X-Strip-Rows, X-Strip-Count, X-Strip-Cell-W, X-Strip-Cell-H',
+        'X-Strip-Cols': String(cached.cols),
+        'X-Strip-Rows': String(cached.rows),
+        'X-Strip-Count': String(cached.count),
+        'X-Strip-Cell-W': String(cached.cellW),
+        'X-Strip-Cell-H': String(cached.cellH)
+      })
+      res.end(cached.buf)
+      return
+    }
+
+    const rawDur = Number(reqUrl.searchParams.get('duration') || '0')
+    const cachedProbeDur = this.probeCache.get(filePath)?.info?.durationSec || 0
+    const dur =
+      Number.isFinite(rawDur) && rawDur > 0
+        ? rawDur
+        : cachedProbeDur > 0
+          ? cachedProbeDur
+          : 10
+
+    const args: string[] = ['-hide_banner', '-loglevel', 'error']
+    const filterParts: string[] = []
+    const concatIns: string[] = []
+    const maxSeek = Math.max(0, dur - 0.15)
+    for (let i = 0; i < count; i++) {
+      const t = Math.max(0, Math.min(maxSeek, ((i + 0.5) / count) * dur))
+      args.push(
+        '-noaccurate_seek',
+        '-probesize',
+        '65536',
+        '-analyzeduration',
+        '100000',
+        '-ss',
+        t.toFixed(3),
+        '-i',
+        filePath
+      )
+      filterParts.push(
+        `[${i}:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=${cellW}:${cellH}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${cellW}:${cellH}:(ow-iw)/2:(oh-ih)/2:black[v${i}]`
+      )
+      concatIns.push(`[v${i}]`)
+    }
+    const filterComplex = `${filterParts.join(';')};${concatIns.join('')}concat=n=${count}:v=1:a=0,tile=${cols}x${rows},format=yuvj420p[out]`
+    args.push(
+      '-filter_complex',
+      filterComplex,
+      '-map',
+      '[out]',
+      '-frames:v',
+      '1',
+      '-strict',
+      '-1',
+      '-q:v',
+      '6',
+      '-f',
+      'image2pipe',
+      '-vcodec',
+      'mjpeg',
+      'pipe:1'
+    )
+
+    const child = spawn(ffmpeg, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    this.activeProcesses.add(child)
+
+    let finished = false
+    const chunks: Buffer[] = []
+    child.stdout.on('data', (c: Buffer) => {
+      chunks.push(c)
+    })
+
+    const finish = (buf: Buffer | null, timedOut: boolean): void => {
+      if (finished) return
+      finished = true
+      clearTimeout(timeout)
+      req.off('close', onReqClose)
+      this.activeProcesses.delete(child)
+      if (req.destroyed || res.writableEnded) return
+      if (timedOut) {
+        if (!res.headersSent) res.writeHead(504)
+        res.end()
+        return
+      }
+      if (!res.headersSent) {
+        if (buf && buf.length > 0) {
+          if (this.thumbStripCache.size >= this.maxStripCacheEntries) {
+            const oldestKey = this.thumbStripCache.keys().next().value
+            if (oldestKey !== undefined) {
+              this.thumbStripCache.delete(oldestKey)
+            }
+          }
+          this.thumbStripCache.set(statKey, { buf, cols, rows, count, cellW, cellH })
+          res.writeHead(200, {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': String(buf.length),
+            'Cache-Control': 'private, max-age=300',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers':
+              'X-Strip-Cols, X-Strip-Rows, X-Strip-Count, X-Strip-Cell-W, X-Strip-Cell-H',
+            'X-Strip-Cols': String(cols),
+            'X-Strip-Rows': String(rows),
+            'X-Strip-Count': String(count),
+            'X-Strip-Cell-W': String(cellW),
+            'X-Strip-Cell-H': String(cellH)
+          })
+          res.end(buf)
+        } else {
+          res.writeHead(500)
+          res.end('Thumbnail strip generation failed')
+        }
+      } else if (!res.writableEnded) {
+        res.end()
+      }
+    }
+
+    const onReqClose = (): void => {
+      if (this.activeProcesses.has(child)) {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }
+      finish(null, false)
+    }
+
+    const timeout = setTimeout(() => {
+      if (this.activeProcesses.has(child)) {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }
+      finish(null, true)
+    }, 15000)
+
+    req.on('close', onReqClose)
+
+    child.on('close', () => {
+      finish(Buffer.concat(chunks), false)
+    })
+
+    child.on('error', (err) => {
+      console.error('[video-pipeline] thumb-strip ffmpeg error:', err)
+      finish(null, false)
+    })
+  }
+
   private handleStreamRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
     const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${this.port || 80}`)
     if (reqUrl.pathname === '/thumb') {
       this.handleThumbRequest(req, res, reqUrl)
+      return
+    }
+    if (reqUrl.pathname === '/thumb-strip') {
+      this.handleThumbStripRequest(req, res, reqUrl)
       return
     }
     if (reqUrl.pathname !== '/stream') {

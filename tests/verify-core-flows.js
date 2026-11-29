@@ -2254,6 +2254,119 @@ app.whenReady().then(async () => {
     )
   })
 
+  await test('5.31 Thumbnail sprite sheet (/thumb-strip), compact thumbnail tags & folder tag-completion badges', async () => {
+    const stripTestDir = path.join(TEST_ROOT, 'thumb-strip-endpoint')
+    fs.mkdirSync(stripTestDir, { recursive: true })
+    const sampleVid = path.join(stripTestDir, 'sample-strip.mp4')
+    const ffmpegExe = videoPipelineService.getFfmpegPath()
+    assert.ok(ffmpegExe && fs.existsSync(ffmpegExe), 'ffmpeg binary must exist')
+
+    execFileSync(
+      ffmpegExe,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=320x180:r=10:d=1.2',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-pix_fmt',
+        'yuv420p',
+        sampleVid
+      ],
+      { windowsHide: true, stdio: 'ignore' }
+    )
+
+    const port = await videoPipelineService.startServer()
+    const stripUrl = `http://127.0.0.1:${port}/thumb-strip?path=${encodeURIComponent(sampleVid)}&duration=1.2&count=6`
+    const fetchStrip = () =>
+      new Promise((resolve, reject) => {
+        http
+          .get(stripUrl, (res) => {
+            const chunks = []
+            res.on('data', (d) => chunks.push(d))
+            res.on('end', () =>
+              resolve({
+                statusCode: res.statusCode,
+                contentType: res.headers['content-type'],
+                cols: res.headers['x-strip-cols'],
+                rows: res.headers['x-strip-rows'],
+                count: res.headers['x-strip-count'],
+                body: Buffer.concat(chunks)
+              })
+            )
+          })
+          .on('error', reject)
+      })
+
+    const stripRes = await fetchStrip()
+    assert.strictEqual(stripRes.statusCode, 200)
+    assert.strictEqual(stripRes.contentType, 'image/jpeg')
+    assert.strictEqual(stripRes.cols, '6')
+    assert.strictEqual(stripRes.rows, '1')
+    assert.strictEqual(stripRes.count, '6')
+    assert.ok(stripRes.body.length > 500, 'Expected valid non-empty JPEG sprite payload')
+    assert.strictEqual(stripRes.body[0], 0xff)
+    assert.strictEqual(stripRes.body[1], 0xd8)
+
+    // Second request must hit server LRU cache cleanly
+    const cachedRes = await fetchStrip()
+    assert.strictEqual(cachedRes.statusCode, 200)
+    assert.strictEqual(cachedRes.body.length, stripRes.body.length)
+
+    // Verify compact text-only thumbnail tags, sprite prefetch/fastSeek, and folder badges
+    const folderContentsSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'FolderContents.tsx'),
+      'utf8'
+    )
+    const tagRowBlock = folderContentsSrc.slice(
+      folderContentsSrc.indexOf('checkedTagRows.map'),
+      folderContentsSrc.indexOf('Bookmark time badge OR count badge')
+    )
+    assert.ok(tagRowBlock.includes('gap-[2px]'), 'Checked tag rows must use tight gap-[2px]')
+    assert.ok(!tagRowBlock.includes('rounded-full'), 'Checked thumbnail tags must not include circular dots')
+    assert.ok(
+      folderContentsSrc.includes('folderTagStatusMap') &&
+        folderContentsSrc.includes("badgeState === 'complete' ? 'bg-blue-500' : 'bg-amber-400'"),
+      'FolderContents must render top-right blue/amber completion dots on folders'
+    )
+
+    const folderTreeSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'FolderTree.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      folderTreeSrc.includes('computeFolderTagStatusMap') &&
+        folderTreeSrc.includes("badgeState === 'complete' ? 'bg-blue-500' : 'bg-amber-400'"),
+      'FolderTree must render top-right blue/amber completion dots on folders'
+    )
+
+    const mediaPreviewSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'MediaPreview.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      mediaPreviewSrc.includes('/thumb-strip?') &&
+        mediaPreviewSrc.includes('fastSeek') &&
+        mediaPreviewSrc.includes('hoverSprite'),
+      'MediaPreview must prefetch /thumb-strip sprite sheet and use fastSeek fallback'
+    )
+
+    const tagStoreSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'store', 'useTagStore.ts'),
+      'utf8'
+    )
+    assert.ok(
+      tagStoreSrc.includes('export function computeFolderTagStatusMap') &&
+        tagStoreSrc.includes("file.type !== 'image' && file.type !== 'video'") &&
+        tagStoreSrc.includes('trashSet.has(key)'),
+      'computeFolderTagStatusMap must aggregate media-only recursively and exclude tempTrash'
+    )
+  })
+
   // Cleanup test artifacts
   try {
     fs.rmSync(TEST_ROOT, { recursive: true, force: true })

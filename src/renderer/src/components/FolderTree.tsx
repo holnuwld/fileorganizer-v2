@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import {
   Folder,
   FolderOpen,
@@ -16,7 +16,7 @@ import {
   AlertCircle
 } from 'lucide-react'
 import { useExplorerStore } from '../store/useExplorerStore'
-import { useTagStore, normalizePathKey } from '../store/useTagStore'
+import { useTagStore, normalizePathKey, computeFolderTagStatusMap } from '../store/useTagStore'
 import { useTransferStore } from '../store/useTransferStore'
 import { DriveInfo, FileEntry } from '../types'
 
@@ -48,7 +48,48 @@ interface TreeNode {
 export const FolderTree: React.FC = () => {
   const { tabs, activeTabId, setTabPath, selectedFile, clearActivePreviewIfTrashed } =
     useExplorerStore()
-  const { workspaces, activeWorkspaceId, setWorkspaceModalOpen } = useTagStore()
+  const {
+    workspaces,
+    activeWorkspaceId,
+    indexedFiles,
+    fileTags,
+    tempTrash,
+    setWorkspaceModalOpen
+  } = useTagStore()
+  const folderTagStatusMap = useMemo(
+    () => computeFolderTagStatusMap(indexedFiles, activeWorkspaceId, fileTags, tempTrash),
+    [indexedFiles, activeWorkspaceId, fileTags, tempTrash]
+  )
+  const renderFolderIconWithBadge = (
+    folderPath: string,
+    isExpanded: boolean,
+    iconClassName: string
+  ) => {
+    const folderStatus = folderTagStatusMap.get(normalizePathKey(folderPath))
+    const badgeState = folderStatus?.state ?? 'none'
+    const badgeTitle =
+      badgeState === 'complete'
+        ? `태그 완료 (${folderStatus!.tagged}/${folderStatus!.total})`
+        : badgeState === 'partial'
+          ? `일부 태그 (${folderStatus!.tagged}/${folderStatus!.total})`
+          : undefined
+    return (
+      <span className="relative inline-flex shrink-0" title={badgeTitle}>
+        {isExpanded ? (
+          <FolderOpen className={iconClassName} />
+        ) : (
+          <Folder className={iconClassName} />
+        )}
+        {badgeState !== 'none' && (
+          <span
+            className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-1 ring-zinc-950 ${
+              badgeState === 'complete' ? 'bg-blue-500' : 'bg-amber-400'
+            }`}
+          />
+        )}
+      </span>
+    )
+  }
   const { activeTransfer, startTransfer, cancelTransfer, dismissTransfer } = useTransferStore()
   const activeTab = tabs.find((t) => t.id === activeTabId)
   const currentPath = activeTab?.path || 'C:\\'
@@ -319,10 +360,12 @@ export const FolderTree: React.FC = () => {
           {/* Icon */}
           {node.isDrive ? (
             <HardDrive className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          ) : isExpanded ? (
-            <FolderOpen className="w-3.5 h-3.5 text-blue-400 shrink-0" />
           ) : (
-            <Folder className="w-3.5 h-3.5 text-blue-400/80 shrink-0" />
+            renderFolderIconWithBadge(
+              node.path,
+              isExpanded,
+              isExpanded ? 'w-3.5 h-3.5 text-blue-400 shrink-0' : 'w-3.5 h-3.5 text-blue-400/80 shrink-0'
+            )
           )}
 
           {/* Label */}
@@ -441,7 +484,7 @@ export const FolderTree: React.FC = () => {
                       : 'text-zinc-300 hover:bg-zinc-800/60 hover:text-white'
                   }`}
                 >
-                  <Folder className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  {renderFolderIconWithBadge(folder, false, 'w-3.5 h-3.5 text-blue-400 shrink-0')}
                   <span className="truncate">{name}</span>
                 </button>
               )
