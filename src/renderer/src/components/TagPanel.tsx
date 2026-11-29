@@ -10,7 +10,8 @@ import {
   X,
   RotateCcw,
   BookmarkCheck,
-  Filter
+  Filter,
+  Star
 } from 'lucide-react'
 import { useTagStore } from '../store/useTagStore'
 import { useSettingsStore } from '../store/useSettingsStore'
@@ -32,14 +33,19 @@ export const TagPanel: React.FC = () => {
     tagTypes,
     tags,
     fileTags,
+    bookmarks,
     knownFiles,
     indexedFiles,
     activeWorkspaceId,
-    selectedTagIds,
+    selectedFileTagIds,
+    selectedBookmarkTagIds,
+    showBookmarksOnly,
     viewingTrash,
     isIndexing,
     tempTrash,
-    toggleTagFilter,
+    toggleFileTagFilter,
+    toggleBookmarkTagFilter,
+    setShowBookmarksOnly,
     clearTagFilters,
     setViewingTrash,
     syncExplorerWithTagView,
@@ -49,11 +55,14 @@ export const TagPanel: React.FC = () => {
     createTag,
     updateTag,
     deleteTag,
+    applyTagToFiles,
     reindexActiveWorkspace,
-    getTagFileCounts,
+    getFileTagCounts,
+    getBookmarkTagCounts,
     moveFilesToTempTrash,
     restoreAllTempTrash,
-    setEmptyTrashModalOpen
+    setEmptyTrashModalOpen,
+    showToast
   } = useTagStore()
 
   const { settings, setPlayFromBookmark, setTagFilterLogic } = useSettingsStore()
@@ -72,14 +81,21 @@ export const TagPanel: React.FC = () => {
   const [editingTagId, setEditingTagId] = useState<string | null>(null)
   const [editTagName, setEditTagName] = useState('')
 
+  const [dragOverTagId, setDragOverTagId] = useState<string | null>(null)
   const [trashDragOver, setTrashDragOver] = useState(false)
   const [trashContextMenu, setTrashContextMenu] = useState<{ x: number; y: number } | null>(null)
 
-  const tagCounts = useMemo(
-    () => getTagFileCounts(),
-    [getTagFileCounts, tags, tempTrash, fileTags, knownFiles, indexedFiles, activeWorkspaceId]
+  const fileTagCounts = useMemo(
+    () => getFileTagCounts(),
+    [getFileTagCounts, tags, tempTrash, fileTags, bookmarks, knownFiles, indexedFiles, activeWorkspaceId]
+  )
+  const bookmarkTagCounts = useMemo(
+    () => getBookmarkTagCounts(),
+    [getBookmarkTagCounts, tags, tempTrash, bookmarks]
   )
   const sortedTypes = useMemo(() => [...tagTypes].sort((a, b) => a.order - b.order), [tagTypes])
+
+  const totalSelectedCount = selectedFileTagIds.size + selectedBookmarkTagIds.size
 
   useEffect(() => {
     if (!trashContextMenu) return
@@ -142,36 +158,53 @@ export const TagPanel: React.FC = () => {
     setEditingTagId(null)
   }
 
+  const parseDraggedFiles = (e: React.DragEvent): FileEntry[] => {
+    const json = e.dataTransfer.getData('application/json')
+    if (!json) return []
+    try {
+      const parsed = JSON.parse(json)
+      if (Array.isArray(parsed.items)) return parsed.items
+      if (parsed.path) {
+        return [
+          {
+            name: parsed.name || parsed.path.split('\\').pop() || parsed.path,
+            path: parsed.path,
+            isDirectory: Boolean(parsed.isDirectory),
+            size: 0,
+            mtime: 0,
+            extension: '',
+            type: parsed.isDirectory ? 'folder' : 'other'
+          }
+        ]
+      }
+    } catch {
+      // ignore invalid payload
+    }
+    return []
+  }
+
+  const handleDropFilesOnTag = async (e: React.DragEvent, tagId: string, tagName: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDragOverTagId(null)
+    const items = parseDraggedFiles(e)
+    if (items.length > 0) {
+      await applyTagToFiles(items, tagId, 'add')
+      showToast(`${items.length}개 파일에 '${tagName}' 태그를 적용했습니다.`)
+    }
+  }
+
   const handleTrashDrop = async (e: React.DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
     setTrashDragOver(false)
-    const json = e.dataTransfer.getData('application/json')
-    if (!json) return
-    try {
-      const parsed = JSON.parse(json)
-      const items: FileEntry[] = Array.isArray(parsed.items)
-        ? parsed.items
-        : parsed.path
-          ? [
-              {
-                name: parsed.name || parsed.path.split('\\').pop() || parsed.path,
-                path: parsed.path,
-                isDirectory: Boolean(parsed.isDirectory),
-                size: 0,
-                mtime: 0,
-                extension: '',
-                type: parsed.isDirectory ? 'folder' : 'other'
-              }
-            ]
-          : []
-      if (items.length > 0) {
-        await moveFilesToTempTrash(items)
-      }
-    } catch {
-      // ignore invalid drag payload
+    const items = parseDraggedFiles(e)
+    if (items.length > 0) {
+      await moveFilesToTempTrash(items)
     }
   }
+
+  const bookmarkTagsExist = tags.some((t) => (bookmarkTagCounts[t.id] || 0) > 0)
 
   return (
     <div className="flex flex-col h-full bg-zinc-950 border-r border-zinc-800 text-zinc-200 relative">
@@ -258,7 +291,7 @@ export const TagPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Options Bar: Play from Bookmark + Filter Logic */}
+      {/* Options Bar: Play from Bookmark + Bookmarks-only + Filter Logic */}
       <div className="px-2.5 py-2 border-b border-zinc-800/80 bg-zinc-900/20 space-y-1.5 shrink-0 text-[11px]">
         <label
           className="flex items-center gap-2 cursor-pointer text-zinc-300 hover:text-white select-none"
@@ -274,6 +307,20 @@ export const TagPanel: React.FC = () => {
           <span className="truncate">북마크 위치부터 재생</span>
         </label>
 
+        <label
+          className="flex items-center gap-2 cursor-pointer text-zinc-300 hover:text-white select-none"
+          title="체크 시 북마크에 지정된 태그만 표시합니다"
+        >
+          <input
+            type="checkbox"
+            checked={showBookmarksOnly}
+            onChange={(e) => setShowBookmarksOnly(e.target.checked)}
+            className="rounded bg-zinc-900 border-zinc-700 text-red-500 focus:ring-0 cursor-pointer"
+          />
+          <Star className="w-3.5 h-3.5 text-red-400 shrink-0" />
+          <span className="truncate">북마크만 보기</span>
+        </label>
+
         <div className="flex items-center justify-between gap-1 pt-0.5">
           <button
             type="button"
@@ -283,7 +330,7 @@ export const TagPanel: React.FC = () => {
                   ? 'all-and'
                   : 'type-and-within-or'
               )
-              if (selectedTagIds.size > 0 && !viewingTrash) {
+              if (totalSelectedCount > 0 && !viewingTrash) {
                 syncExplorerWithTagView()
               }
             }}
@@ -302,162 +349,316 @@ export const TagPanel: React.FC = () => {
             </span>
           </button>
 
-          {selectedTagIds.size > 0 && (
+          {totalSelectedCount > 0 && (
             <button
               type="button"
               onClick={clearTagFilters}
               className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-blue-950/60 hover:bg-blue-900/70 border border-blue-700/50 text-[10px] text-blue-300 transition"
             >
               <X className="w-2.5 h-2.5" />
-              <span>해제 ({selectedTagIds.size})</span>
+              <span>해제 ({totalSelectedCount})</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Scrollable Tag Type Groups */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-2">
-        {sortedTypes.map((tagType) => {
-          const typeTags = tags.filter((t) => t.typeId === tagType.id)
-          const isCollapsed = collapsedTypes.has(tagType.id)
+      {/* Scrollable File Tags + Bookmark Tags Sections */}
+      <div className="flex-1 overflow-y-auto p-2 space-y-3">
+        {/* SECTION A: File Tags (hidden when 북마크만 보기 is checked) */}
+        {!showBookmarksOnly && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center gap-1">
+                <TagIcon className="w-3 h-3 text-blue-400" />
+                <span>파일 태그</span>
+              </span>
+              <span className="text-[10px] text-zinc-500">드래그하여 태그 적용</span>
+            </div>
 
-          return (
-            <div
-              key={tagType.id}
-              className="rounded-lg border border-zinc-800/80 bg-zinc-900/30 overflow-hidden"
-            >
-              {/* Type Header */}
-              <div className="group flex items-center justify-between px-2 py-1.5 bg-zinc-900/60 hover:bg-zinc-900 transition">
-                <button
-                  type="button"
-                  onClick={() => toggleTypeCollapse(tagType.id)}
-                  className="flex items-center gap-1.5 flex-1 min-w-0 text-left"
+            {sortedTypes.map((tagType) => {
+              const typeTags = tags.filter((t) => t.typeId === tagType.id)
+              const isCollapsed = collapsedTypes.has(tagType.id)
+
+              return (
+                <div
+                  key={tagType.id}
+                  className="rounded-lg border border-zinc-800/80 bg-zinc-900/30 overflow-hidden"
                 >
-                  {isCollapsed ? (
-                    <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                  )}
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: tagType.color }}
-                  />
-                  {editingTypeId === tagType.id ? (
-                    <input
-                      type="text"
-                      autoFocus
-                      value={editTypeName}
-                      onChange={(e) => setEditTypeName(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleCommitTypeRename(tagType)
-                        if (e.key === 'Escape') setEditingTypeId(null)
-                      }}
-                      onBlur={() => handleCommitTypeRename(tagType)}
-                      className="bg-zinc-950 border border-blue-500 rounded px-1 py-0 text-xs text-white outline-none w-full"
-                    />
-                  ) : (
-                    <span className="text-xs font-semibold text-zinc-200 truncate">
-                      {tagType.name}
-                    </span>
-                  )}
-                  <span className="text-[10px] text-zinc-500 font-mono">({typeTags.length})</span>
-                </button>
-
-                <div className="flex items-center gap-0.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAddingTagForTypeId(tagType.id)
-                      setNewTagName('')
-                      setCollapsedTypes((prev) => {
-                        const next = new Set(prev)
-                        next.delete(tagType.id)
-                        return next
-                      })
-                    }}
-                    title="이 타입에 태그 추가"
-                    className="p-0.5 rounded text-zinc-400 hover:text-blue-400 hover:bg-zinc-800 transition"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingTypeId(tagType.id)
-                      setEditTypeName(tagType.name)
-                    }}
-                    title="타입 이름 변경"
-                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition"
-                  >
-                    <Edit2 className="w-3 h-3" />
-                  </button>
-                  {sortedTypes.length > 1 && (
+                  <div className="group flex items-center justify-between px-2 py-1.5 bg-zinc-900/60 hover:bg-zinc-900 transition">
                     <button
                       type="button"
-                      onClick={() => deleteTagType(tagType.id)}
-                      title="타입 및 하위 태그 삭제"
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition"
+                      onClick={() => toggleTypeCollapse(tagType.id)}
+                      className="flex items-center gap-1.5 flex-1 min-w-0 text-left"
                     >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Tags List */}
-              {!isCollapsed && (
-                <div className="p-1.5 space-y-1">
-                  {addingTagForTypeId === tagType.id && (
-                    <div className="flex items-center gap-1 pb-1">
-                      <input
-                        type="text"
-                        autoFocus
-                        value={newTagName}
-                        onChange={(e) => setNewTagName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleCreateTag(tagType.id)
-                          if (e.key === 'Escape') setAddingTagForTypeId(null)
-                        }}
-                        onBlur={() => handleCreateTag(tagType.id)}
-                        placeholder="새 태그 이름..."
-                        className="flex-1 bg-zinc-950 border border-blue-500 rounded px-2 py-0.5 text-xs text-zinc-100 outline-none"
+                      {isCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      )}
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: tagType.color }}
                       />
+                      {editingTypeId === tagType.id ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editTypeName}
+                          onChange={(e) => setEditTypeName(e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleCommitTypeRename(tagType)
+                            if (e.key === 'Escape') setEditingTypeId(null)
+                          }}
+                          onBlur={() => handleCommitTypeRename(tagType)}
+                          className="bg-zinc-950 border border-blue-500 rounded px-1 py-0 text-xs text-white outline-none w-full"
+                        />
+                      ) : (
+                        <span className="text-xs font-semibold text-zinc-200 truncate">
+                          {tagType.name}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-zinc-500 font-mono">
+                        ({typeTags.length})
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddingTagForTypeId(tagType.id)
+                          setNewTagName('')
+                          setCollapsedTypes((prev) => {
+                            const next = new Set(prev)
+                            next.delete(tagType.id)
+                            return next
+                          })
+                        }}
+                        title="이 타입에 태그 추가"
+                        className="p-0.5 rounded text-zinc-400 hover:text-blue-400 hover:bg-zinc-800 transition"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTypeId(tagType.id)
+                          setEditTypeName(tagType.name)
+                        }}
+                        title="타입 이름 변경"
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                      </button>
+                      {sortedTypes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => deleteTagType(tagType.id)}
+                          title="타입 및 하위 태그 삭제"
+                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {!isCollapsed && (
+                    <div className="p-1.5 space-y-1">
+                      {addingTagForTypeId === tagType.id && (
+                        <div className="flex items-center gap-1 pb-1">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={newTagName}
+                            onChange={(e) => setNewTagName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleCreateTag(tagType.id)
+                              if (e.key === 'Escape') setAddingTagForTypeId(null)
+                            }}
+                            onBlur={() => handleCreateTag(tagType.id)}
+                            placeholder="새 태그 이름..."
+                            className="flex-1 bg-zinc-950 border border-blue-500 rounded px-2 py-0.5 text-xs text-zinc-100 outline-none"
+                          />
+                        </div>
+                      )}
+
+                      {typeTags.length === 0 ? (
+                        <p className="text-[11px] text-zinc-600 px-1.5 py-1 italic">
+                          태그 없음 (+ 버튼으로 추가)
+                        </p>
+                      ) : (
+                        typeTags.map((tag) => {
+                          const isChecked = selectedFileTagIds.has(tag.id)
+                          const count = fileTagCounts[tag.id] || 0
+                          const color = tag.color || tagType.color
+                          const isDragTarget = dragOverTagId === tag.id
+
+                          return (
+                            <div
+                              key={tag.id}
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData(
+                                  'application/x-fmo-tag',
+                                  JSON.stringify({ tagId: tag.id })
+                                )
+                                e.dataTransfer.effectAllowed = 'copy'
+                              }}
+                              onDragOver={(e) => {
+                                if (e.dataTransfer.types.includes('application/json')) {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  e.dataTransfer.dropEffect = 'copy'
+                                  setDragOverTagId(tag.id)
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverTagId === tag.id) setDragOverTagId(null)
+                              }}
+                              onDrop={(e) => handleDropFilesOnTag(e, tag.id, tag.name)}
+                              className={`group flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-md text-xs transition cursor-pointer ${
+                                isDragTarget
+                                  ? 'bg-emerald-600/30 text-emerald-100 border border-emerald-400 ring-1 ring-emerald-400/50'
+                                  : isChecked
+                                    ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                    : 'hover:bg-zinc-800/60 text-zinc-300 border border-transparent'
+                              }`}
+                              onClick={() => {
+                                if (editingTagId !== tag.id) {
+                                  toggleFileTagFilter(tag.id)
+                                }
+                              }}
+                              title="체크하여 파일 필터링 / 파일 드래그하여 태그 입히기 / 태그 슬롯으로 드래그"
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => {}}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    toggleFileTagFilter(tag.id)
+                                  }}
+                                  className="rounded bg-zinc-900 border-zinc-700 text-blue-500 focus:ring-0 cursor-pointer shrink-0"
+                                />
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: color }}
+                                />
+                                {editingTagId === tag.id ? (
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editTagName}
+                                    onChange={(e) => setEditTagName(e.target.value)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') handleCommitTagRename(tag.id, tag.name)
+                                      if (e.key === 'Escape') setEditingTagId(null)
+                                    }}
+                                    onBlur={() => handleCommitTagRename(tag.id, tag.name)}
+                                    className="bg-zinc-950 border border-blue-500 rounded px-1 py-0 text-xs text-white outline-none w-full"
+                                  />
+                                ) : (
+                                  <span className="truncate">{tag.name}</span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                <span className="text-[10px] font-mono text-zinc-500 bg-zinc-900/80 px-1.5 py-0.2 rounded">
+                                  {count}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setEditingTagId(tag.id)
+                                    setEditTagName(tag.name)
+                                  }}
+                                  title="태그 이름 변경"
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-500 hover:text-zinc-200 rounded"
+                                >
+                                  <Edit2 className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    deleteTag(tag.id)
+                                  }}
+                                  title="태그 삭제"
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-500 hover:text-red-400 rounded"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })
+                      )}
                     </div>
                   )}
+                </div>
+              )
+            })}
+          </div>
+        )}
 
-                  {typeTags.length === 0 ? (
-                    <p className="text-[11px] text-zinc-600 px-1.5 py-1 italic">
-                      태그 없음 (+ 버튼으로 추가)
-                    </p>
-                  ) : (
-                    typeTags.map((tag) => {
-                      const isChecked = selectedTagIds.has(tag.id)
-                      const count = tagCounts[tag.id] || 0
+        {/* SECTION B: Bookmark Tags */}
+        <div
+          className={`space-y-2 ${!showBookmarksOnly ? 'pt-2 border-t border-zinc-800/80' : ''}`}
+        >
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[10px] font-semibold text-red-300 uppercase tracking-wider flex items-center gap-1">
+              <Star className="w-3 h-3 text-red-400 fill-red-400" />
+              <span>북마크 태그</span>
+            </span>
+          </div>
+
+          {!bookmarkTagsExist && showBookmarksOnly ? (
+            <p className="text-[11px] text-zinc-500 px-2 py-3 text-center italic">
+              북마크에 지정된 태그가 없습니다. 미리보기 하단 북마크를 클릭한 뒤 숫자키로 태그를
+              추가하세요.
+            </p>
+          ) : (
+            sortedTypes.map((tagType) => {
+              const typeTags = tags.filter((t) => {
+                if (t.typeId !== tagType.id) return false
+                if (showBookmarksOnly) {
+                  return (bookmarkTagCounts[t.id] || 0) > 0
+                }
+                return true
+              })
+              if (typeTags.length === 0) return null
+
+              return (
+                <div
+                  key={`bm-${tagType.id}`}
+                  className="rounded-lg border border-red-900/40 bg-red-950/10 overflow-hidden"
+                >
+                  <div className="flex items-center gap-1.5 px-2 py-1 bg-zinc-900/50 text-[11px]">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: tagType.color }}
+                    />
+                    <span className="font-semibold text-zinc-300 truncate">{tagType.name}</span>
+                  </div>
+                  <div className="p-1 space-y-0.5">
+                    {typeTags.map((tag) => {
+                      const isChecked = selectedBookmarkTagIds.has(tag.id)
+                      const count = bookmarkTagCounts[tag.id] || 0
                       const color = tag.color || tagType.color
-
                       return (
                         <div
-                          key={tag.id}
-                          draggable
-                          onDragStart={(e) => {
-                            e.dataTransfer.setData(
-                              'application/x-fmo-tag',
-                              JSON.stringify({ tagId: tag.id })
-                            )
-                            e.dataTransfer.effectAllowed = 'copy'
-                          }}
-                          className={`group flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-md text-xs transition cursor-pointer ${
+                          key={`bm-tag-${tag.id}`}
+                          onClick={() => toggleBookmarkTagFilter(tag.id)}
+                          className={`flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-md text-xs cursor-pointer transition ${
                             isChecked
-                              ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                              ? 'bg-red-600/20 text-red-200 border border-red-500/40'
                               : 'hover:bg-zinc-800/60 text-zinc-300 border border-transparent'
                           }`}
-                          onClick={() => {
-                            if (editingTagId !== tag.id) {
-                              toggleTagFilter(tag.id)
-                            }
-                          }}
-                          title="체크하여 필터링 / 태그 슬롯(1~18)으로 드래그하여 단축키 할당"
                         >
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
                             <input
@@ -466,70 +667,28 @@ export const TagPanel: React.FC = () => {
                               onChange={() => {}}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                toggleTagFilter(tag.id)
+                                toggleBookmarkTagFilter(tag.id)
                               }}
-                              className="rounded bg-zinc-900 border-zinc-700 text-blue-500 focus:ring-0 cursor-pointer shrink-0"
+                              className="rounded bg-zinc-900 border-zinc-700 text-red-500 focus:ring-0 cursor-pointer shrink-0"
                             />
                             <span
                               className="w-2 h-2 rounded-full shrink-0"
                               style={{ backgroundColor: color }}
                             />
-                            {editingTagId === tag.id ? (
-                              <input
-                                type="text"
-                                autoFocus
-                                value={editTagName}
-                                onChange={(e) => setEditTagName(e.target.value)}
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleCommitTagRename(tag.id, tag.name)
-                                  if (e.key === 'Escape') setEditingTagId(null)
-                                }}
-                                onBlur={() => handleCommitTagRename(tag.id, tag.name)}
-                                className="bg-zinc-950 border border-blue-500 rounded px-1 py-0 text-xs text-white outline-none w-full"
-                              />
-                            ) : (
-                              <span className="truncate">{tag.name}</span>
-                            )}
+                            <span className="truncate">{tag.name}</span>
                           </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <span className="text-[10px] font-mono text-zinc-500 bg-zinc-900/80 px-1.5 py-0.2 rounded">
-                              {count}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setEditingTagId(tag.id)
-                                setEditTagName(tag.name)
-                              }}
-                              title="태그 이름 변경"
-                              className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-500 hover:text-zinc-200 rounded"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                deleteTag(tag.id)
-                              }}
-                              title="태그 삭제"
-                              className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-500 hover:text-red-400 rounded"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </div>
+                          <span className="text-[10px] font-mono text-red-300/80 bg-zinc-900/80 px-1.5 rounded">
+                            {count}
+                          </span>
                         </div>
                       )
-                    })
-                  )}
+                    })}
+                  </div>
                 </div>
-              )}
-            </div>
-          )
-        })}
+              )
+            })
+          )}
+        </div>
       </div>
 
       {/* Pinned Footer: Temporary Trash */}

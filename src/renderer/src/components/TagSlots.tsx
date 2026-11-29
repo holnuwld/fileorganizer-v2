@@ -1,14 +1,28 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react'
-import { X, Tag as TagIcon, Bookmark, Trash2, Check, Plus, Minus } from 'lucide-react'
-import { useTagStore } from '../store/useTagStore'
+import { X, Tag as TagIcon, Bookmark, Trash2, Check, Plus, Minus, Star } from 'lucide-react'
+import { useTagStore, normalizePathKey } from '../store/useTagStore'
 import { useExplorerStore } from '../store/useExplorerStore'
 import { FileEntry } from '../types'
+
+function formatShortTime(sec: number): string {
+  if (isNaN(sec) || sec < 0) return '00:00'
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = Math.floor(sec % 60)
+  if (h > 0) {
+    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
+  }
+  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
+}
 
 export const TagSlots: React.FC = () => {
   const {
     tagTypes,
     tags,
     fileTags,
+    bookmarks,
+    selectedBookmark,
+    setSelectedBookmark,
     tagSlots,
     tagSlotPresets,
     highlightedTagSlot,
@@ -40,10 +54,22 @@ export const TagSlots: React.FC = () => {
   const typeMap = useMemo(() => new Map(tagTypes.map((t) => [t.id, t])), [tagTypes])
   const sortedTypes = useMemo(() => [...tagTypes].sort((a, b) => a.order - b.order), [tagTypes])
 
-  const selectedFileTagIds = useMemo(() => {
+  const activeBookmarkObj = useMemo(() => {
+    if (!selectedBookmark || !selectedFile) return null
+    if (normalizePathKey(selectedBookmark.filePath) !== normalizePathKey(selectedFile.path)) {
+      return null
+    }
+    const list = bookmarks[normalizePathKey(selectedFile.path)] || []
+    return list.find((b) => b.id === selectedBookmark.bookmarkId) || null
+  }, [selectedBookmark, selectedFile, bookmarks])
+
+  const selectedTargetTagIds = useMemo(() => {
+    if (activeBookmarkObj) {
+      return new Set<string>(activeBookmarkObj.tagIds || [])
+    }
     if (!selectedFile) return new Set<string>()
     return new Set(getTagsForFile(selectedFile.path).map((t) => t.id))
-  }, [selectedFile, getTagsForFile, tags, fileTags])
+  }, [activeBookmarkObj, selectedFile, getTagsForFile, tags, fileTags, bookmarks])
 
   useEffect(() => {
     if (!quickTagTypeId && sortedTypes.length > 0) {
@@ -133,7 +159,7 @@ export const TagSlots: React.FC = () => {
     const isHighlighted = highlightedTagSlot?.slotId === slotId
     const highlightAction = highlightedTagSlot?.action
     const isDragOver = dragOverSlot === slotId
-    const hasTagOnSelected = Boolean(tag && selectedFileTagIds.has(tag.id))
+    const hasTagOnSelected = Boolean(tag && selectedTargetTagIds.has(tag.id))
 
     const displayNum = isRow2 ? slotId - 9 : slotId
     const badgeLabel = isRow2 ? `⇧${displayNum}` : `${displayNum}`
@@ -167,7 +193,7 @@ export const TagSlots: React.FC = () => {
         }}
         title={
           tag
-            ? `태그 슬롯 ${slotId}: [${tagType?.name || '태그'}] ${tag.name}\n단축키: ${hotkeyGuide}\n좌클릭: 선택 파일에 태그 토글 / 우클릭: 태그 변경`
+            ? `태그 슬롯 ${slotId}: [${tagType?.name || '태그'}] ${tag.name}\n단축키: ${hotkeyGuide}\n좌클릭: 선택 대상에 태그 토글 / 우클릭: 태그 변경`
             : `태그 슬롯 ${slotId} (비어 있음)\n단축키: ${hotkeyGuide}\n클릭하여 태그 지정 또는 좌측 태그 드래그`
         }
         className={`relative group flex items-center justify-between px-2.5 py-1.5 rounded-lg border transition-all duration-150 cursor-pointer h-[44px] select-none ${
@@ -347,21 +373,39 @@ export const TagSlots: React.FC = () => {
   return (
     <div className="w-full bg-zinc-950/90 border-b border-zinc-800 px-2.5 py-2 relative">
       {/* Header */}
-      <div className="flex items-center justify-between mb-1.5 px-0.5">
-        <div className="flex items-center gap-2">
-          <TagIcon className="w-3.5 h-3.5 text-emerald-400" />
-          <span className="text-xs font-semibold tracking-wide text-zinc-300 uppercase">
+      <div className="flex items-center justify-between mb-1.5 px-0.5 gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <TagIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="text-xs font-semibold tracking-wide text-zinc-300 uppercase shrink-0">
             태그 슬롯 (18개)
           </span>
-          <span className="text-[10px] text-zinc-500 hidden sm:inline">
-            <span className="font-mono text-blue-400">1~9 / Shift+1~9</span>(태그 토글)
-            &nbsp;·&nbsp;
-            <span className="font-mono text-emerald-400">Ctrl+숫자 / Ctrl+Shift+숫자</span>(태그 추가 후 다음)
-          </span>
+
+          {activeBookmarkObj ? (
+            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-red-950/50 border border-red-500/50 text-[11px] text-red-200 shrink-0">
+              <Star className="w-3 h-3 text-red-400 fill-red-400" />
+              <span className="font-mono">
+                북마크 태깅 중: {formatShortTime(activeBookmarkObj.startTime)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedBookmark(null)}
+                className="px-1.5 py-0 rounded bg-zinc-900 hover:bg-zinc-800 text-[10px] text-zinc-200 border border-zinc-700"
+              >
+                파일 태깅으로
+              </button>
+            </div>
+          ) : (
+            <span className="text-[10px] text-zinc-500 hidden sm:inline truncate">
+              <span className="font-mono text-blue-400">1~9 / Shift+1~9</span>(태그 토글)
+              &nbsp;·&nbsp;
+              <span className="font-mono text-emerald-400">Ctrl+숫자 / Ctrl+Shift+숫자</span>(태그
+              추가 후 다음)
+            </span>
+          )}
         </div>
 
         {/* Tag Slot Presets Dropdown */}
-        <div className="relative" ref={presetRef}>
+        <div className="relative shrink-0" ref={presetRef}>
           <button
             type="button"
             onClick={() => setIsPresetOpen(!isPresetOpen)}

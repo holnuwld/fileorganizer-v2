@@ -1,5 +1,6 @@
 import { ipcMain, dialog, shell, nativeImage } from 'electron'
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import { fsService } from './fs-service'
 import { storeService } from './store'
@@ -20,8 +21,41 @@ import {
   TagSlotPreset,
   VideoBookmark,
   TempTrashItem,
-  EmptyTrashResult
+  EmptyTrashResult,
+  CustomThumbnailEntry
 } from '../preload/types'
+
+const MAX_THUMBNAIL_CONCURRENCY = 2
+let activeThumbnailTasks = 0
+const thumbnailQueue: Array<() => void> = []
+
+function enqueueThumbnailTask<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = async () => {
+      activeThumbnailTasks++
+      try {
+        const res = await fn()
+        resolve(res)
+      } catch (err) {
+        reject(err)
+      } finally {
+        activeThumbnailTasks--
+        const next = thumbnailQueue.shift()
+        if (next) {
+          setImmediate(next)
+        }
+      }
+    }
+
+    if (activeThumbnailTasks < MAX_THUMBNAIL_CONCURRENCY) {
+      void run()
+    } else {
+      thumbnailQueue.push(() => {
+        void run()
+      })
+    }
+  })
+}
 
 /**
  * Register all IPC handlers using ipcMain.handle
@@ -149,7 +183,7 @@ export function registerIpcHandlers(): void {
     return storeService.getRedoHistory()
   })
 
-  // Native Windows Shell Thumbnail generation
+  // Native Windows Shell Thumbnail generation (throttled to avoid starving IPC)
   ipcMain.handle(
     'fs:getFileThumbnail',
     async (
@@ -157,20 +191,22 @@ export function registerIpcHandlers(): void {
       filePath: string,
       maxSize: { width: number; height: number } = { width: 320, height: 240 }
     ): Promise<string | null> => {
-      try {
-        if (nativeImage && typeof nativeImage.createThumbnailFromPath === 'function') {
-          const thumb = await nativeImage.createThumbnailFromPath(filePath, {
-            width: maxSize.width,
-            height: maxSize.height
-          })
-          if (thumb && !thumb.isEmpty()) {
-            return thumb.toDataURL()
+      return enqueueThumbnailTask(async () => {
+        try {
+          if (nativeImage && typeof nativeImage.createThumbnailFromPath === 'function') {
+            const thumb = await nativeImage.createThumbnailFromPath(filePath, {
+              width: maxSize.width,
+              height: maxSize.height
+            })
+            if (thumb && !thumb.isEmpty()) {
+              return thumb.toDataURL()
+            }
           }
+        } catch {
+          // Fallback silently if format has no OS shell thumbnail
         }
-      } catch {
-        // Fallback silently if format has no OS shell thumbnail
-      }
-      return null
+        return null
+      })
     }
   )
 
@@ -230,10 +266,15 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle('shell:openFileLocation', async (_event, filePath: string): Promise<void> => {
-    const normalized = path.normalize(filePath)
+    const normalized = path.resolve(filePath)
     if (process.platform === 'win32') {
       try {
-        const child = spawn('explorer.exe', ['/n', `/select,${normalized}`], {
+        const targetExists = fs.existsSync(normalized)
+        const args = targetExists
+          ? [`/n,/select,"${normalized.replace(/"/g, '')}"`]
+          : [`/n,"${path.dirname(normalized).replace(/"/g, '')}"`]
+        const child = spawn('explorer.exe', args, {
+          windowsVerbatimArguments: true,
           detached: true,
           stdio: 'ignore'
         })
@@ -393,6 +434,30 @@ export function registerIpcHandlers(): void {
     'bookmark:delete',
     async (_event, filePath: string, bookmarkId: string): Promise<boolean> => {
       return tagDbService.deleteBookmark(filePath, bookmarkId)
+    }
+  )
+
+  ipcMain.handle('bookmark:clearFile', async (_event, filePath: string): Promise<boolean> => {
+    return tagDbService.clearBookmarksForFile(filePath)
+  })
+
+  ipcMain.handle(
+    'bookmark:applyTag',
+    async (
+      _event,
+      filePath: string,
+      bookmarkId: string,
+      tagId: string,
+      action: 'add' | 'remove' | 'toggle'
+    ): Promise<{ actionPerformed: 'add' | 'remove'; bookmark: VideoBookmark | null }> => {
+      return tagDbService.applyTagToBookmark(filePath, bookmarkId, tagId, action)
+    }
+  )
+
+  ipcMain.handle(
+    'thumbnail:setCustom',
+    async (_event, filePath: string, dataUrl: string): Promise<CustomThumbnailEntry | null> => {
+      return tagDbService.setCustomThumbnail(filePath, dataUrl)
     }
   )
 

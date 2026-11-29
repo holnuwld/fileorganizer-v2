@@ -76,7 +76,13 @@ export type VideoBookmark = {
   startTime: number
   endTime?: number
   label?: string
+  tagIds?: string[]
   createdAt: number
+}
+
+export type CustomThumbnailEntry = {
+  path: string
+  updatedAt: number
 }
 
 export type TempTrashItem = FileEntry & {
@@ -113,6 +119,7 @@ export type TagDatabaseState = {
   bookmarks: Record<string, VideoBookmark[]>
   tempTrash: TempTrashItem[]
   indexedFiles: Record<string, IndexedFileEntry[]>
+  customThumbnails: Record<string, CustomThumbnailEntry>
 }
 
 export type Settings = {
@@ -181,7 +188,15 @@ export type Settings = {
     refresh: string
     assignNextSlot: string
     bookmark: string
-    bookmarkRange: string
+    bookmarkEnd: string
+    bookmarkRange?: string
+    setThumbnail: string
+    seekBackX: string
+    seekForwardX: string
+    seekBackY: string
+    seekForwardY: string
+    seekBackZ: string
+    seekForwardZ: string
     deleteToTrash: string
     reindex: string
     toggleMode: string

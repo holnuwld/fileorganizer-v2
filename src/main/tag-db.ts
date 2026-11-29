@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -12,6 +13,7 @@ import {
   IndexedFileEntry,
   IndexResult,
   EmptyTrashResult,
+  CustomThumbnailEntry,
   TagDatabaseState
 } from '../preload/types'
 
@@ -95,7 +97,8 @@ function createDefaultDb(): TagDatabaseState {
     tagSlotPresets: [],
     bookmarks: {},
     tempTrash: [],
-    indexedFiles: {}
+    indexedFiles: {},
+    customThumbnails: {}
   }
 }
 
@@ -160,6 +163,10 @@ export class TagDbService {
           indexedFiles:
             parsed.indexedFiles && typeof parsed.indexedFiles === 'object'
               ? parsed.indexedFiles
+              : {},
+          customThumbnails:
+            parsed.customThumbnails && typeof parsed.customThumbnails === 'object'
+              ? parsed.customThumbnails
               : {}
         }
         return this.cache
@@ -468,6 +475,14 @@ export class TagDbService {
       }
       return { ...preset, slots: cleaned }
     })
+    const nextBookmarks: Record<string, VideoBookmark[]> = {}
+    for (const [k, list] of Object.entries(db.bookmarks)) {
+      nextBookmarks[k] = list.map((bm) =>
+        bm.tagIds && bm.tagIds.length > 0
+          ? { ...bm, tagIds: bm.tagIds.filter((tid) => !removedTagIds.has(tid)) }
+          : bm
+      )
+    }
 
     this.saveDb({
       ...db,
@@ -475,7 +490,8 @@ export class TagDbService {
       tags: nextTags,
       fileTags: nextFileTags,
       tagSlots: nextSlots,
-      tagSlotPresets: nextPresets
+      tagSlotPresets: nextPresets,
+      bookmarks: nextBookmarks
     })
     return true
   }
@@ -541,13 +557,22 @@ export class TagDbService {
       }
       return { ...preset, slots: cleaned }
     })
+    const nextBookmarks: Record<string, VideoBookmark[]> = {}
+    for (const [k, list] of Object.entries(db.bookmarks)) {
+      nextBookmarks[k] = list.map((bm) =>
+        bm.tagIds && bm.tagIds.length > 0
+          ? { ...bm, tagIds: bm.tagIds.filter((tid) => tid !== id) }
+          : bm
+      )
+    }
 
     this.saveDb({
       ...db,
       tags: db.tags.filter((t) => t.id !== id),
       fileTags: nextFileTags,
       tagSlots: nextSlots,
-      tagSlotPresets: nextPresets
+      tagSlotPresets: nextPresets,
+      bookmarks: nextBookmarks
     })
     return true
   }
@@ -781,6 +806,101 @@ export class TagDbService {
     return true
   }
 
+  public clearBookmarksForFile(filePath: string): boolean {
+    const db = this.loadDb()
+    const key = normalizePathKey(filePath)
+    if (!db.bookmarks[key]) return false
+
+    const nextBookmarks = { ...db.bookmarks }
+    delete nextBookmarks[key]
+    this.saveDb({
+      ...db,
+      bookmarks: nextBookmarks
+    })
+    return true
+  }
+
+  public applyTagToBookmark(
+    filePath: string,
+    bookmarkId: string,
+    tagId: string,
+    action: 'add' | 'remove' | 'toggle'
+  ): { actionPerformed: 'add' | 'remove'; bookmark: VideoBookmark | null } {
+    const db = this.loadDb()
+    const key = normalizePathKey(filePath)
+    const list = db.bookmarks[key]
+    if (!list) return { actionPerformed: 'add', bookmark: null }
+
+    const target = list.find((b) => b.id === bookmarkId)
+    if (!target) return { actionPerformed: 'add', bookmark: null }
+
+    const currentTags = target.tagIds || []
+    const effectiveAction: 'add' | 'remove' =
+      action === 'toggle' ? (currentTags.includes(tagId) ? 'remove' : 'add') : action
+
+    const nextTagIds =
+      effectiveAction === 'add'
+        ? currentTags.includes(tagId)
+          ? currentTags
+          : [...currentTags, tagId]
+        : currentTags.filter((id) => id !== tagId)
+
+    const updatedBookmark: VideoBookmark = {
+      ...target,
+      tagIds: nextTagIds
+    }
+    if (nextTagIds.length === 0) {
+      delete updatedBookmark.tagIds
+    }
+
+    this.saveDb({
+      ...db,
+      bookmarks: {
+        ...db.bookmarks,
+        [key]: list.map((b) => (b.id === bookmarkId ? updatedBookmark : b))
+      }
+    })
+    return { actionPerformed: effectiveAction, bookmark: updatedBookmark }
+  }
+
+  // --- Custom Video Thumbnails ---
+  public setCustomThumbnail(filePath: string, dataUrl: string): CustomThumbnailEntry | null {
+    const match = /^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/.exec(dataUrl)
+    if (!match) return null
+
+    const db = this.loadDb()
+    const key = normalizePathKey(filePath)
+    const hash = crypto.createHash('sha1').update(key).digest('hex')
+    const thumbDir = path.join(path.dirname(this.getDbPath()), 'custom-thumbnails')
+    const thumbPath = path.join(thumbDir, `${hash}.jpg`)
+
+    try {
+      if (!fs.existsSync(thumbDir)) {
+        fs.mkdirSync(thumbDir, { recursive: true })
+      }
+      const buffer = Buffer.from(match[1], 'base64')
+      const tmpThumb = `${thumbPath}.tmp`
+      fs.writeFileSync(tmpThumb, buffer)
+      fs.renameSync(tmpThumb, thumbPath)
+
+      const entry: CustomThumbnailEntry = {
+        path: thumbPath,
+        updatedAt: Date.now()
+      }
+      this.saveDb({
+        ...db,
+        customThumbnails: {
+          ...db.customThumbnails,
+          [key]: entry
+        }
+      })
+      return entry
+    } catch (err) {
+      console.error('[tag-db] Failed to save custom thumbnail:', err)
+      return null
+    }
+  }
+
   // --- Temporary Trash ---
   public moveToTempTrash(items: FileEntry[]): TempTrashItem[] {
     const db = this.loadDb()
@@ -860,10 +980,22 @@ export class TagDbService {
     const nextFileTags = { ...db.fileTags }
     const nextKnownFiles = { ...db.knownFiles }
     const nextBookmarks = { ...db.bookmarks }
+    const nextCustomThumbnails = { ...db.customThumbnails }
     for (const k of deletedKeys) {
       delete nextFileTags[k]
       delete nextKnownFiles[k]
       delete nextBookmarks[k]
+      const thumbEntry = nextCustomThumbnails[k]
+      if (thumbEntry) {
+        try {
+          if (fs.existsSync(thumbEntry.path)) {
+            fs.unlinkSync(thumbEntry.path)
+          }
+        } catch {
+          // ignore cleanup failure
+        }
+        delete nextCustomThumbnails[k]
+      }
     }
 
     const nextIndexedFiles: Record<string, IndexedFileEntry[]> = {}
@@ -877,7 +1009,8 @@ export class TagDbService {
       fileTags: nextFileTags,
       knownFiles: nextKnownFiles,
       bookmarks: nextBookmarks,
-      indexedFiles: nextIndexedFiles
+      indexedFiles: nextIndexedFiles,
+      customThumbnails: nextCustomThumbnails
     })
 
     return { deletedCount, failedItems }
@@ -922,6 +1055,13 @@ export class TagDbService {
       changed = true
     }
 
+    const nextCustomThumbnails = { ...db.customThumbnails }
+    if (nextCustomThumbnails[oldKey]) {
+      nextCustomThumbnails[newKey] = nextCustomThumbnails[oldKey]
+      delete nextCustomThumbnails[oldKey]
+      changed = true
+    }
+
     const nextTempTrash = db.tempTrash.map((item) => {
       if (normalizePathKey(item.path) === oldKey) {
         changed = true
@@ -958,7 +1098,8 @@ export class TagDbService {
         knownFiles: nextKnownFiles,
         bookmarks: nextBookmarks,
         tempTrash: nextTempTrash,
-        indexedFiles: nextIndexedFiles
+        indexedFiles: nextIndexedFiles,
+        customThumbnails: nextCustomThumbnails
       })
     }
   }

@@ -16,6 +16,8 @@ import {
   AlertTriangle,
   Bookmark,
   Star,
+  Camera,
+  Trash2,
   X
 } from 'lucide-react'
 import { useExplorerStore } from '../store/useExplorerStore'
@@ -37,7 +39,22 @@ function formatDuration(sec: number): string {
 export const MediaPreview: React.FC = () => {
   const { selectedFile } = useExplorerStore()
   const { settings, setVideoVolume, toggleMute } = useSettingsStore()
-  const { bookmarks, addBookmark, updateBookmark, deleteBookmark } = useTagStore()
+  const {
+    tags,
+    tagTypes,
+    bookmarks,
+    selectedBookmark,
+    randomPlayEnabled,
+    activePlaybackRange,
+    setSelectedBookmark,
+    addBookmark,
+    updateBookmark,
+    deleteBookmark,
+    clearBookmarksForFile,
+    setCustomThumbnail,
+    playNextRandom,
+    getPreferredBookmarkForFile
+  } = useTagStore()
 
   // Video playback states
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -57,7 +74,10 @@ export const MediaPreview: React.FC = () => {
     setPendingRangeStart(val)
   }
 
-  // Seek / bookmark indicator banner (e.g. "+5s", "-15s", "+60s", "★ 북마크 추가")
+  // Guard so random range-end trigger fires at most once per triggerId
+  const firedRangeTriggerRef = useRef<number | null>(null)
+
+  // Seek / bookmark indicator banner
   const [seekBanner, setSeekBanner] = useState<{ text: string; id: number } | null>(null)
   const seekBannerTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -79,6 +99,9 @@ export const MediaPreview: React.FC = () => {
     null
   )
 
+  const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
+  const typeMap = useMemo(() => new Map(tagTypes.map((t) => [t.id, t])), [tagTypes])
+
   const fileBookmarks = useMemo(() => {
     if (!selectedFile) return []
     return bookmarks[normalizePathKey(selectedFile.path)] || []
@@ -95,9 +118,54 @@ export const MediaPreview: React.FC = () => {
     setVideoError(null)
     setHoverSeekInfo(null)
     setPendingRange(null)
-  }, [selectedFile?.path])
+    setSelectedBookmark(null)
+  }, [selectedFile?.path, setSelectedBookmark])
 
-  const triggerBookmarkPoint = async () => {
+  // Escape cancels pending bookmark start
+  useEffect(() => {
+    if (pendingRangeStart === null) return
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingRange(null)
+        showHudBanner('북마크 지정 취소', 800)
+      }
+    }
+    window.addEventListener('keydown', handleEsc)
+    return () => window.removeEventListener('keydown', handleEsc)
+  }, [pendingRangeStart])
+
+  // Handle same-file random bookmark jumps when activePlaybackRange changes
+  useEffect(() => {
+    if (!activePlaybackRange || !selectedFile || !videoRef.current) return
+    if (normalizePathKey(activePlaybackRange.filePath) !== normalizePathKey(selectedFile.path)) {
+      return
+    }
+    firedRangeTriggerRef.current = null
+    if (videoRef.current.readyState >= 1) {
+      videoRef.current.currentTime = activePlaybackRange.startTime
+      setCurrentTime(activePlaybackRange.startTime)
+      videoRef.current
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {})
+    }
+  }, [activePlaybackRange?.triggerId])
+
+  const triggerBookmarkStart = async () => {
+    if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
+    const cur = videoRef.current.currentTime || 0
+    const pending = pendingRangeStartRef.current
+    if (pending === null) {
+      setPendingRange(cur)
+      showHudBanner(`북마크 시작: ${formatDuration(cur)} (N: 종료 / B: 위치만 저장)`, 1600)
+    } else {
+      await addBookmark(selectedFile.path, { startTime: pending })
+      setPendingRange(null)
+      showHudBanner(`북마크 저장: ${formatDuration(pending)}`, 1200)
+    }
+  }
+
+  const triggerBookmarkEnd = async () => {
     if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
     const cur = videoRef.current.currentTime || 0
     const pending = pendingRangeStartRef.current
@@ -106,30 +174,49 @@ export const MediaPreview: React.FC = () => {
       const end = Math.max(pending, cur)
       await addBookmark(selectedFile.path, { startTime: start, endTime: end })
       setPendingRange(null)
-      showHudBanner(`★ 구간 북마크: ${formatDuration(start)} ~ ${formatDuration(end)}`, 1400)
-    } else {
-      await addBookmark(selectedFile.path, { startTime: cur })
-      showHudBanner(`★ 북마크 추가: ${formatDuration(cur)}`, 1200)
+      showHudBanner(`구간 북마크: ${formatDuration(start)} ~ ${formatDuration(end)}`, 1400)
+      return
+    }
+
+    const selBm = useTagStore.getState().selectedBookmark
+    if (selBm && normalizePathKey(selBm.filePath) === normalizePathKey(selectedFile.path)) {
+      await updateBookmark(selectedFile.path, selBm.bookmarkId, { endTime: cur })
+      showHudBanner(`구간 종료 업데이트: ${formatDuration(cur)}`, 1200)
+      return
+    }
+
+    showHudBanner('먼저 B 키로 북마크 시작을 지정하세요', 1200)
+  }
+
+  const triggerCaptureThumbnail = async () => {
+    if (!videoRef.current || !selectedFile || selectedFile.type !== 'video' || videoError) return
+    const video = videoRef.current
+    const vw = video.videoWidth
+    const vh = video.videoHeight
+    if (!vw || !vh) {
+      showHudBanner('영상 프레임을 캡처할 수 없습니다', 1100)
+      return
+    }
+    try {
+      const scale = Math.min(1, 480 / vw)
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.floor(vw * scale))
+      canvas.height = Math.max(1, Math.floor(vh * scale))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
+      const ok = await setCustomThumbnail(selectedFile.path, dataUrl)
+      if (ok) {
+        showHudBanner('현재 화면으로 썸네일 교체 완료', 1200)
+      }
+    } catch (err) {
+      console.error('Failed to capture custom thumbnail:', err)
+      showHudBanner('썸네일 캡처 실패', 1200)
     }
   }
 
-  const triggerBookmarkRange = async () => {
-    if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
-    const cur = videoRef.current.currentTime || 0
-    const pending = pendingRangeStartRef.current
-    if (pending === null) {
-      setPendingRange(cur)
-      showHudBanner(`구간 시작: ${formatDuration(cur)} (끝 위치에서 B)`, 1600)
-    } else {
-      const start = Math.min(pending, cur)
-      const end = Math.max(pending, cur)
-      await addBookmark(selectedFile.path, { startTime: start, endTime: end })
-      setPendingRange(null)
-      showHudBanner(`★ 구간 북마크: ${formatDuration(start)} ~ ${formatDuration(end)}`, 1400)
-    }
-  }
-
-  // Custom event listener for keyboard router commands (seek, playPause, bookmarkPoint, bookmarkRange)
+  // Custom event listener for keyboard router commands
   useEffect(() => {
     const handleMediaCommand = (e: Event) => {
       const customEvent = e as CustomEvent<{ action: string; seconds?: number }>
@@ -153,10 +240,12 @@ export const MediaPreview: React.FC = () => {
 
         const sign = seconds > 0 ? `+${seconds}s` : `${seconds}s`
         showHudBanner(sign, 850)
-      } else if (action === 'bookmarkPoint') {
-        void triggerBookmarkPoint()
-      } else if (action === 'bookmarkRange') {
-        void triggerBookmarkRange()
+      } else if (action === 'bookmarkStart') {
+        void triggerBookmarkStart()
+      } else if (action === 'bookmarkEnd') {
+        void triggerBookmarkEnd()
+      } else if (action === 'setThumbnail') {
+        void triggerCaptureThumbnail()
       }
     }
 
@@ -165,7 +254,7 @@ export const MediaPreview: React.FC = () => {
       window.removeEventListener('media-command', handleMediaCommand)
       if (seekBannerTimer.current) clearTimeout(seekBannerTimer.current)
     }
-  }, [selectedFile])
+  }, [selectedFile, videoError])
 
   // Update video volume/mute when store settings change
   useEffect(() => {
@@ -177,8 +266,25 @@ export const MediaPreview: React.FC = () => {
 
   // Video events
   const handleTimeUpdate = () => {
-    if (!isScrubbing && videoRef.current) {
-      setCurrentTime(videoRef.current.currentTime)
+    if (!videoRef.current) return
+    const cur = videoRef.current.currentTime
+    if (!isScrubbing) {
+      setCurrentTime(cur)
+    }
+
+    const tagState = useTagStore.getState()
+    if (
+      tagState.randomPlayEnabled &&
+      tagState.randomRangeBookmarksOnly &&
+      tagState.activePlaybackRange &&
+      selectedFile &&
+      normalizePathKey(tagState.activePlaybackRange.filePath) ===
+        normalizePathKey(selectedFile.path) &&
+      cur >= tagState.activePlaybackRange.endTime &&
+      firedRangeTriggerRef.current !== tagState.activePlaybackRange.triggerId
+    ) {
+      firedRangeTriggerRef.current = tagState.activePlaybackRange.triggerId
+      tagState.playNextRandom()
     }
   }
 
@@ -189,17 +295,28 @@ export const MediaPreview: React.FC = () => {
       videoRef.current.volume = settings.videoVolume
       videoRef.current.muted = settings.videoMuted
 
-      if (useSettingsStore.getState().settings.playFromBookmark) {
-        const bms = useTagStore.getState().getBookmarksForFile(selectedFile.path)
-        if (bms.length > 0) {
-          const targetStart = Math.max(0, Math.min(dur || bms[0].startTime, bms[0].startTime))
+      const tagState = useTagStore.getState()
+      const activeRange = tagState.activePlaybackRange
+      if (
+        activeRange &&
+        normalizePathKey(activeRange.filePath) === normalizePathKey(selectedFile.path)
+      ) {
+        firedRangeTriggerRef.current = null
+        const targetStart = Math.max(0, Math.min(dur || activeRange.startTime, activeRange.startTime))
+        videoRef.current.currentTime = targetStart
+        setCurrentTime(targetStart)
+        showHudBanner(`랜덤 구간: ${formatDuration(targetStart)}~${formatDuration(activeRange.endTime)}`, 1400)
+      } else if (useSettingsStore.getState().settings.playFromBookmark) {
+        const preferredBm = getPreferredBookmarkForFile(selectedFile.path)
+        if (preferredBm) {
+          const targetStart = Math.max(0, Math.min(dur || preferredBm.startTime, preferredBm.startTime))
           videoRef.current.currentTime = targetStart
           setCurrentTime(targetStart)
           showHudBanner(`★ 북마크부터 재생 (${formatDuration(targetStart)})`, 1400)
         }
       }
 
-      if (settings.autoPlayVideo) {
+      if (settings.autoPlayVideo || tagState.randomPlayEnabled) {
         videoRef.current
           .play()
           .then(() => setIsPlaying(true))
@@ -207,6 +324,13 @@ export const MediaPreview: React.FC = () => {
       } else {
         setIsPlaying(false)
       }
+    }
+  }
+
+  const handleVideoEnded = () => {
+    setIsPlaying(false)
+    if (randomPlayEnabled) {
+      playNextRandom()
     }
   }
 
@@ -266,13 +390,13 @@ export const MediaPreview: React.FC = () => {
     window.addEventListener('mouseup', handleMouseUp)
   }
 
-  const handleViewportMouseMove = (e: React.MouseEvent) => {
-    if (!videoViewportRef.current || !videoRef.current || videoError) return
+  const updateHoverSeekFromElement = (el: HTMLElement | null, clientX: number) => {
+    if (!el || !videoRef.current || videoError) return
     const dur = duration || videoRef.current.duration || 0
     if (dur <= 0) return
-    const rect = videoViewportRef.current.getBoundingClientRect()
+    const rect = el.getBoundingClientRect()
     if (rect.width <= 0) return
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
     setHoverSeekInfo({ ratio, time: ratio * dur })
   }
 
@@ -292,13 +416,13 @@ export const MediaPreview: React.FC = () => {
             <span className="text-emerald-400 font-mono">Ctrl + 1 ~ 9</span> : 태그 추가 후 다음 / 파일 복사
           </div>
           <div>
-            <span className="text-amber-400 font-mono">B / Shift+B</span> : 동영상 북마크 / 구간 북마크
+            <span className="text-red-400 font-mono">B / N</span> : 북마크 시작(B) / 종료(N) (B×2: 위치만)
+          </div>
+          <div>
+            <span className="text-amber-400 font-mono">T</span> : 현재 화면으로 동영상 썸네일 교체
           </div>
           <div>
             <span className="text-zinc-300 font-mono">Space</span> : 동영상 재생 / 일시정지
-          </div>
-          <div>
-            <span className="text-zinc-300 font-mono">Ctrl/Shift + ←/→</span> : 시간 건너뛰기
           </div>
         </div>
       </div>
@@ -402,7 +526,7 @@ export const MediaPreview: React.FC = () => {
                 startScrubFromElement(videoViewportRef.current, e)
               }
             }}
-            onMouseMove={handleViewportMouseMove}
+            onMouseMove={(e) => updateHoverSeekFromElement(videoViewportRef.current, e.clientX)}
             onMouseLeave={() => setHoverSeekInfo(null)}
             title="영상 위 아무 지점이나 클릭/드래그하여 해당 위치로 즉시 이동 (Space: 재생/일시정지)"
             className="focus-guard relative w-full h-full flex items-center justify-center bg-black cursor-ew-resize"
@@ -424,40 +548,21 @@ export const MediaPreview: React.FC = () => {
                 </button>
               </div>
             ) : (
-              <>
-                <video
-                  ref={videoRef}
-                  src={mediaUrl}
-                  onError={() =>
-                    setVideoError(
-                      '이 동영상 코덱(HEVC/MKV 등)은 브라우저 내장 플레이어에서 직접 재생을 지원하지 않습니다.'
-                    )
-                  }
-                  onTimeUpdate={handleTimeUpdate}
-                  onLoadedMetadata={handleLoadedMetadata}
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
-                  className="w-full h-full object-contain pointer-events-none"
-                />
-
-                {/* Hover vertical hairline + floating timestamp pill */}
-                {hoverSeekInfo && duration > 0 && (
-                  <>
-                    <div
-                      style={{ left: `${hoverSeekInfo.ratio * 100}%` }}
-                      className="absolute top-0 bottom-0 w-px bg-white/30 pointer-events-none"
-                    />
-                    <div
-                      style={{
-                        left: `${Math.max(8, Math.min(92, hoverSeekInfo.ratio * 100))}%`
-                      }}
-                      className="absolute bottom-3 -translate-x-1/2 px-2 py-0.5 rounded bg-black/80 border border-white/20 text-[10px] font-mono text-white pointer-events-none shadow"
-                    >
-                      {formatDuration(hoverSeekInfo.time)}
-                    </div>
-                  </>
-                )}
-              </>
+              <video
+                ref={videoRef}
+                src={mediaUrl}
+                onError={() =>
+                  setVideoError(
+                    '이 동영상 코덱(HEVC/MKV 등)은 브라우저 내장 플레이어에서 직접 재생을 지원하지 않습니다.'
+                  )
+                }
+                onTimeUpdate={handleTimeUpdate}
+                onLoadedMetadata={handleLoadedMetadata}
+                onEnded={handleVideoEnded}
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                className="w-full h-full object-contain pointer-events-none"
+              />
             )}
 
             {/* Visual Seek / Bookmark Indicator Banner */}
@@ -482,14 +587,34 @@ export const MediaPreview: React.FC = () => {
       {/* Video Player Bottom Control Bar */}
       {selectedFile.type === 'video' && (
         <div className="bg-zinc-900/90 border-t border-zinc-800 px-2.5 pt-1 pb-2.5 flex flex-col gap-1.5">
-          {/* Timeline Bar with generous hit area and Bookmark Markers */}
+          {/* Timeline Bar (Hover line + timestamp pill + Slim Red Bookmark Markers) */}
           <div
             ref={timelineRef}
             onMouseDown={(e) => startScrubFromElement(timelineRef.current, e)}
-            className="focus-guard py-2 cursor-pointer group"
+            onMouseMove={(e) => updateHoverSeekFromElement(timelineRef.current, e.clientX)}
+            onMouseLeave={() => setHoverSeekInfo(null)}
+            className="focus-guard py-2 cursor-pointer group relative"
           >
+            {/* Hover timestamp pill strictly above playbar */}
+            {hoverSeekInfo && duration > 0 && (
+              <div
+                style={{
+                  left: `${Math.max(5, Math.min(95, hoverSeekInfo.ratio * 100))}%`
+                }}
+                className="absolute -top-5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/90 border border-white/20 text-[10px] font-mono text-white pointer-events-none shadow z-40"
+              >
+                {formatDuration(hoverSeekInfo.time)}
+              </div>
+            )}
+
             <div className="relative h-2 bg-zinc-800 rounded-full group-hover:h-2.5 transition-all">
-              {/* Bookmark Markers on Playbar */}
+              {/* Progress filled bar */}
+              <div
+                className="absolute left-0 top-0 bottom-0 bg-blue-500/80 rounded-full pointer-events-none"
+                style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
+              />
+
+              {/* Slim Red Bookmark Markers on Playbar */}
               {duration > 0 &&
                 fileBookmarks.map((bm) => {
                   const startPct = Math.max(0, Math.min(100, (bm.startTime / duration) * 100))
@@ -497,9 +622,14 @@ export const MediaPreview: React.FC = () => {
                   const endPct = hasRange
                     ? Math.max(startPct, Math.min(100, (bm.endTime! / duration) * 100))
                     : startPct
+                  const isBmSelected =
+                    selectedBookmark &&
+                    selectedBookmark.bookmarkId === bm.id &&
+                    normalizePathKey(selectedBookmark.filePath) ===
+                      normalizePathKey(selectedFile.path)
                   const tip = hasRange
-                    ? `★ ${formatDuration(bm.startTime)} ~ ${formatDuration(bm.endTime!)}${bm.label ? ` (${bm.label})` : ''}`
-                    : `★ ${formatDuration(bm.startTime)}${bm.label ? ` (${bm.label})` : ''}`
+                    ? `${formatDuration(bm.startTime)} ~ ${formatDuration(bm.endTime!)}`
+                    : formatDuration(bm.startTime)
 
                   return (
                     <React.Fragment key={bm.id}>
@@ -507,34 +637,41 @@ export const MediaPreview: React.FC = () => {
                         <div
                           onMouseDown={(e) => {
                             e.stopPropagation()
+                            setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: bm.id })
                             jumpToTime(bm.startTime)
                           }}
                           title={tip}
                           style={{
                             left: `${startPct}%`,
-                            width: `${Math.max(1, endPct - startPct)}%`
+                            width: `${Math.max(0.6, endPct - startPct)}%`
                           }}
-                          className="absolute top-0 bottom-0 bg-amber-400/75 hover:bg-amber-300 z-10 rounded-sm cursor-pointer"
+                          className={`absolute top-0 bottom-0 bg-red-500/80 hover:bg-red-400 z-10 cursor-pointer ${
+                            isBmSelected ? 'ring-1 ring-white/80' : ''
+                          }`}
                         />
                       )}
                       <div
                         onMouseDown={(e) => {
                           e.stopPropagation()
+                          setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: bm.id })
                           jumpToTime(bm.startTime)
                         }}
                         title={tip}
                         style={{ left: `${startPct}%` }}
-                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-amber-400 border border-amber-950 shadow z-20 hover:scale-125 transition-transform cursor-pointer"
+                        className={`absolute top-0 bottom-0 -translate-x-1/2 w-[2px] bg-red-500 hover:bg-red-300 z-20 cursor-pointer ${
+                          isBmSelected ? 'ring-1 ring-white/80' : ''
+                        }`}
                       />
                       {hasRange && (
                         <div
                           onMouseDown={(e) => {
                             e.stopPropagation()
+                            setSelectedBookmark({ filePath: selectedFile.path, bookmarkId: bm.id })
                             jumpToTime(bm.endTime!)
                           }}
                           title={tip}
                           style={{ left: `${endPct}%` }}
-                          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-1.5 h-3 bg-amber-300 rounded-sm z-20 cursor-pointer"
+                          className="absolute top-0 bottom-0 -translate-x-1/2 w-[2px] bg-red-400 z-20 cursor-pointer"
                         />
                       )}
                     </React.Fragment>
@@ -546,34 +683,36 @@ export const MediaPreview: React.FC = () => {
                 <>
                   <div
                     style={{
-                      left: `${Math.min(pendingRangeStart, currentTime) / duration * 100}%`,
-                      width: `${Math.abs(currentTime - pendingRangeStart) / duration * 100}%`
+                      left: `${(Math.min(pendingRangeStart, currentTime) / duration) * 100}%`,
+                      width: `${(Math.abs(currentTime - pendingRangeStart) / duration) * 100}%`
                     }}
-                    className="absolute top-0 bottom-0 bg-orange-400/60 z-10"
+                    className="absolute top-0 bottom-0 bg-red-400/50 z-10 pointer-events-none"
                   />
                   <div
                     style={{ left: `${(pendingRangeStart / duration) * 100}%` }}
-                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-3.5 bg-orange-400 rounded-sm animate-pulse z-20"
+                    className="absolute top-0 bottom-0 -translate-x-1/2 w-[2px] bg-red-300 animate-pulse z-20 pointer-events-none"
                   />
                 </>
               )}
 
-              {/* Progress filled bar */}
-              <div
-                className="absolute left-0 top-0 bottom-0 bg-blue-500/85 rounded-full pointer-events-none"
-                style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
-              />
+              {/* Hover vertical hairline strictly inside playbar */}
+              {hoverSeekInfo && duration > 0 && (
+                <div
+                  style={{ left: `${hoverSeekInfo.ratio * 100}%` }}
+                  className="absolute top-0 bottom-0 -translate-x-1/2 w-[1.5px] bg-white/80 pointer-events-none z-25"
+                />
+              )}
 
               {/* Scrubber thumb */}
               <div
-                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md border border-blue-500 opacity-0 group-hover:opacity-100 transition-opacity z-30 pointer-events-none"
+                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white shadow-md border border-blue-500 opacity-0 group-hover:opacity-100 transition-opacity z-30 pointer-events-none"
                 style={{ left: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
               />
             </div>
           </div>
 
           {/* Controls Row */}
-          <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
             {/* Play/Pause & Time */}
             <div className="flex items-center gap-2">
               <button
@@ -592,49 +731,60 @@ export const MediaPreview: React.FC = () => {
               </span>
             </div>
 
-            {/* Bookmark Action Buttons */}
+            {/* Bookmark & Thumbnail Action Buttons */}
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={triggerBookmarkPoint}
+                onClick={triggerBookmarkStart}
                 title={
                   pendingRangeStart !== null
-                    ? '현재 위치를 구간 끝으로 저장 (B)'
-                    : '현재 위치에 북마크 추가 (B)'
+                    ? '다시 누르면 시작 위치만 북마크로 저장 (B)'
+                    : '북마크 시작 위치 지정 (B)'
                 }
-                className="focus-guard flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] text-amber-300 transition"
+                className={`focus-guard flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] transition ${
+                  pendingRangeStart !== null
+                    ? 'bg-red-500/20 border-red-400 text-red-200 animate-pulse'
+                    : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-red-300'
+                }`}
               >
                 <Bookmark className="w-3 h-3" />
-                <span>{pendingRangeStart !== null ? '끝 저장 (B)' : '북마크 (B)'}</span>
+                <span>
+                  {pendingRangeStart !== null
+                    ? `시작 ${formatDuration(pendingRangeStart)} (B)`
+                    : '시작 (B)'}
+                </span>
               </button>
 
               <button
                 type="button"
-                onClick={triggerBookmarkRange}
-                title="구간 북마크 시작/끝 지정 (Shift+B)"
-                className={`focus-guard flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] transition ${
-                  pendingRangeStart !== null
-                    ? 'bg-orange-500/20 border-orange-400 text-orange-300 animate-pulse'
-                    : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-300'
-                }`}
+                onClick={triggerBookmarkEnd}
+                title="현재 위치를 북마크 종료 구간으로 저장 (N)"
+                className="focus-guard flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] text-zinc-200 transition"
               >
-                <span>
-                  {pendingRangeStart !== null
-                    ? `시작 ${formatDuration(pendingRangeStart)}`
-                    : '구간 (⇧B)'}
-                </span>
+                <span>종료 (N)</span>
               </button>
 
               {pendingRangeStart !== null && (
                 <button
                   type="button"
                   onClick={() => setPendingRange(null)}
-                  title="구간 지정 취소"
+                  title="구간 지정 취소 (Esc)"
                   className="focus-guard p-0.5 rounded text-zinc-400 hover:text-white hover:bg-zinc-800"
                 >
                   <X className="w-3 h-3" />
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={triggerCaptureThumbnail}
+                disabled={Boolean(videoError)}
+                title="현재 재생 화면을 이 파일의 썸네일로 지정 (T)"
+                className="focus-guard flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] text-amber-300 transition disabled:opacity-40"
+              >
+                <Camera className="w-3 h-3" />
+                <span>썸네일 (T)</span>
+              </button>
             </div>
 
             {/* Volume & Mute Controls (persisted) */}
@@ -662,51 +812,91 @@ export const MediaPreview: React.FC = () => {
             </div>
           </div>
 
-          {/* Bookmarks Strip */}
+          {/* Bookmarks Strip (Time-only + tag dots + Clear All) */}
           {fileBookmarks.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-zinc-800/70">
-              {fileBookmarks.map((bm) => {
-                const hasRange = bm.endTime !== undefined && bm.endTime > bm.startTime
-                return (
-                  <div
-                    key={bm.id}
-                    className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/40 text-[10px] font-mono text-amber-300 shrink-0"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => jumpToTime(bm.startTime)}
-                      title="클릭하여 북마크 위치로 이동"
-                      className="focus-guard flex items-center gap-1 hover:text-white transition"
-                    >
-                      <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
-                      <span>
-                        {formatDuration(bm.startTime)}
-                        {hasRange ? `~${formatDuration(bm.endTime!)}` : ''}
-                      </span>
-                    </button>
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/70">
+              <div className="flex items-center gap-1.5 overflow-x-auto flex-1 min-w-0">
+                {fileBookmarks.map((bm) => {
+                  const hasRange = bm.endTime !== undefined && bm.endTime > bm.startTime
+                  const isBmSelected =
+                    selectedBookmark &&
+                    selectedBookmark.bookmarkId === bm.id &&
+                    normalizePathKey(selectedBookmark.filePath) ===
+                      normalizePathKey(selectedFile.path)
+                  const bmTags = (bm.tagIds || [])
+                    .map((tid) => tagMap.get(tid))
+                    .filter((t): t is NonNullable<typeof t> => Boolean(t))
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateBookmark(selectedFile.path, bm.id, { endTime: currentTime })
-                      }
-                      title="현재 재생 위치를 이 북마크의 끝 범위로 지정"
-                      className="focus-guard px-1 rounded bg-zinc-800 hover:bg-amber-600/40 text-[9px] text-zinc-300 hover:text-amber-200 transition"
+                  return (
+                    <div
+                      key={bm.id}
+                      className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono shrink-0 transition ${
+                        isBmSelected
+                          ? 'bg-red-950/60 border-red-400 text-white ring-1 ring-red-400/50'
+                          : 'bg-zinc-950 border-red-500/40 text-red-200 hover:border-red-400'
+                      }`}
                     >
-                      끝=현재
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedBookmark(
+                            isBmSelected
+                              ? null
+                              : { filePath: selectedFile.path, bookmarkId: bm.id }
+                          )
+                          jumpToTime(bm.startTime)
+                        }}
+                        title="클릭하여 북마크 위치로 이동 및 태그 대상 선택 (선택 후 숫자키로 북마크 태그 입력)"
+                        className="focus-guard flex items-center gap-1 hover:text-white transition"
+                      >
+                        <Star className="w-2.5 h-2.5 fill-red-500 text-red-500" />
+                        <span>
+                          {formatDuration(bm.startTime)}
+                          {hasRange ? `~${formatDuration(bm.endTime!)}` : ''}
+                        </span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => deleteBookmark(selectedFile.path, bm.id)}
-                      title="북마크 삭제"
-                      className="focus-guard text-zinc-500 hover:text-red-400 transition"
-                    >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
-                  </div>
-                )
-              })}
+                      {bmTags.length > 0 && (
+                        <div className="flex items-center gap-0.5 px-0.5">
+                          {bmTags.slice(0, 3).map((t) => {
+                            const c = t.color || typeMap.get(t.typeId)?.color || '#3b82f6'
+                            return (
+                              <span
+                                key={t.id}
+                                title={t.name}
+                                className="w-1.5 h-1.5 rounded-full"
+                                style={{ backgroundColor: c }}
+                              />
+                            )
+                          })}
+                          {bmTags.length > 3 && (
+                            <span className="text-[9px] text-zinc-400">+{bmTags.length - 3}</span>
+                          )}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => deleteBookmark(selectedFile.path, bm.id)}
+                        title="북마크 삭제"
+                        className="focus-guard text-zinc-500 hover:text-red-400 transition"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => clearBookmarksForFile(selectedFile.path)}
+                title="이 동영상의 모든 북마크 삭제"
+                className="focus-guard flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950 hover:bg-red-950/60 border border-zinc-800 hover:border-red-500/50 text-[10px] text-zinc-400 hover:text-red-300 transition shrink-0"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>모두 삭제</span>
+              </button>
             </div>
           )}
         </div>

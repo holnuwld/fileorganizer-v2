@@ -117,20 +117,20 @@ export function useKeyboardRouter() {
       // 2-1. Mode Toggle (Default: Ctrl+M)
       if (matchesBinding(e, hotkeys.toggleMode || 'Ctrl+M')) {
         e.preventDefault()
-        settingsStore.toggleAppMode()
+        if (!e.repeat) settingsStore.toggleAppMode()
         return
       }
 
       // 2-2. Reindex Active Workspace (Default: Ctrl+Shift+R)
       if (matchesBinding(e, hotkeys.reindex || 'Ctrl+Shift+R')) {
         e.preventDefault()
-        tagStore.reindexActiveWorkspace()
+        if (!e.repeat) tagStore.reindexActiveWorkspace()
         return
       }
 
       // 2-3. Delete to Temporary Trash (Default: Delete)
       if (matchesBinding(e, hotkeys.deleteToTrash || 'Delete')) {
-        if (explorer.viewSource !== 'trash') {
+        if (!e.repeat && explorer.viewSource !== 'trash') {
           let targetFiles = explorer.files.filter((f) => explorer.selectedFilePaths.has(f.path))
           if (targetFiles.length === 0 && explorer.selectedFile) {
             targetFiles = [explorer.selectedFile]
@@ -143,24 +143,70 @@ export function useKeyboardRouter() {
         return
       }
 
-      // 2-4. Video Bookmark Range / Point (Default: Shift+B / B)
-      if (matchesBinding(e, hotkeys.bookmarkRange || 'Shift+B')) {
+      // 2-4. Video Bookmark Start / End (Default: B / N)
+      if (matchesBinding(e, hotkeys.bookmark || 'B')) {
         e.preventDefault()
-        window.dispatchEvent(
-          new CustomEvent('media-command', {
-            detail: { action: 'bookmarkRange' }
-          })
-        )
+        if (!e.repeat) {
+          window.dispatchEvent(
+            new CustomEvent('media-command', {
+              detail: { action: 'bookmarkStart' }
+            })
+          )
+        }
         return
       }
 
-      if (matchesBinding(e, hotkeys.bookmark || 'B')) {
+      if (matchesBinding(e, hotkeys.bookmarkEnd || 'N')) {
         e.preventDefault()
-        window.dispatchEvent(
-          new CustomEvent('media-command', {
-            detail: { action: 'bookmarkPoint' }
-          })
-        )
+        if (!e.repeat) {
+          window.dispatchEvent(
+            new CustomEvent('media-command', {
+              detail: { action: 'bookmarkEnd' }
+            })
+          )
+        }
+        return
+      }
+
+      // 2-5. Set Current Video Frame as Custom Thumbnail (Default: T)
+      if (matchesBinding(e, hotkeys.setThumbnail || 'T')) {
+        e.preventDefault()
+        if (!e.repeat) {
+          window.dispatchEvent(
+            new CustomEvent('media-command', {
+              detail: { action: 'setThumbnail' }
+            })
+          )
+        }
+        return
+      }
+
+      // 2-6. Enter -> open selected folder; Backspace -> back / up; Alt+ArrowUp -> up
+      if (!e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+        if (e.key === 'Enter' && explorer.selectedFile?.isDirectory) {
+          e.preventDefault()
+          explorer.openSelectedFolder()
+          return
+        }
+        if (e.key === 'Backspace') {
+          e.preventDefault()
+          if (explorer.viewSource !== 'folder') {
+            explorer.exitVirtualViewAndReloadFolder()
+          } else {
+            const activeTab = explorer.tabs.find((t) => t.id === explorer.activeTabId)
+            if (activeTab && activeTab.historyIndex > 0) {
+              explorer.navigateBack()
+            } else {
+              explorer.navigateUp()
+            }
+          }
+          return
+        }
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key === 'ArrowUp') {
+        e.preventDefault()
+        explorer.navigateUp()
         return
       }
 
@@ -303,10 +349,12 @@ export function useKeyboardRouter() {
         // Check Copy first (Ctrl+...)
         if (matchesBinding(e, copyBinding)) {
           e.preventDefault()
-          if (settings.appMode === 'tag') {
-            tagStore.applyTagSlotToSelectedFiles(slotId, true)
-          } else {
-            explorer.copySelectedFileToSlot(slotId)
+          if (!e.repeat) {
+            if (settings.appMode === 'tag') {
+              tagStore.applyTagSlotToSelectedFiles(slotId, true)
+            } else {
+              explorer.copySelectedFileToSlot(slotId)
+            }
           }
           return
         }
@@ -314,38 +362,32 @@ export function useKeyboardRouter() {
         // Check Move / Toggle Tag
         if (matchesBinding(e, moveBinding)) {
           e.preventDefault()
-          if (settings.appMode === 'tag') {
-            tagStore.applyTagSlotToSelectedFiles(slotId, false)
-          } else {
-            explorer.moveSelectedFileToSlot(slotId)
+          if (!e.repeat) {
+            if (settings.appMode === 'tag') {
+              tagStore.applyTagSlotToSelectedFiles(slotId, false)
+            } else {
+              explorer.moveSelectedFileToSlot(slotId)
+            }
           }
           return
         }
       }
 
-      // 9. Video Seek hotkeys (Left / Right with modifiers)
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const direction = e.key === 'ArrowRight' ? 1 : -1
-        let seekSeconds: number | null = null
-
-        // Ctrl + Alt + Left/Right -> Z sec
-        if ((e.ctrlKey || e.metaKey) && e.altKey) {
-          seekSeconds = (settings.seekSecCtrlAlt || 60) * direction
-        }
-        // Shift + Left/Right -> Y sec
-        else if (e.shiftKey && !e.ctrlKey && !e.altKey) {
-          seekSeconds = (settings.seekSecShift || 15) * direction
-        }
-        // Ctrl + Left/Right -> X sec
-        else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
-          seekSeconds = (settings.seekSecCtrl || 5) * direction
-        }
-
-        if (seekSeconds !== null) {
+      // 9. Customizable Video Seek hotkeys
+      const seekEntries: Array<{ binding: string; seconds: number }> = [
+        { binding: hotkeys.seekBackZ || 'Ctrl+Alt+ArrowLeft', seconds: -(settings.seekSecCtrlAlt || 60) },
+        { binding: hotkeys.seekForwardZ || 'Ctrl+Alt+ArrowRight', seconds: settings.seekSecCtrlAlt || 60 },
+        { binding: hotkeys.seekBackY || 'Shift+ArrowLeft', seconds: -(settings.seekSecShift || 15) },
+        { binding: hotkeys.seekForwardY || 'Shift+ArrowRight', seconds: settings.seekSecShift || 15 },
+        { binding: hotkeys.seekBackX || 'Ctrl+ArrowLeft', seconds: -(settings.seekSecCtrl || 5) },
+        { binding: hotkeys.seekForwardX || 'Ctrl+ArrowRight', seconds: settings.seekSecCtrl || 5 }
+      ]
+      for (const entry of seekEntries) {
+        if (matchesBinding(e, entry.binding)) {
           e.preventDefault()
           window.dispatchEvent(
             new CustomEvent('media-command', {
-              detail: { action: 'seek', seconds: seekSeconds }
+              detail: { action: 'seek', seconds: entry.seconds }
             })
           )
           return

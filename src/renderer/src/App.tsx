@@ -93,9 +93,28 @@ export const App: React.FC = () => {
   const presetDropdownRef = useRef<HTMLDivElement>(null)
 
   // Resizable Panes State (Tree | TagPanel | Center | Preview)
-  const [treeWidth, setTreeWidth] = useState<number>(210)
-  const [tagPanelWidth, setTagPanelWidth] = useState<number>(220)
-  const [rightWidth, setRightWidth] = useState<number>(380)
+  const [treeWidth, setTreeWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('fmo_v2_tree_width'))
+    return saved >= 150 && saved <= 360 ? saved : 210
+  })
+  const [tagPanelWidth, setTagPanelWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('fmo_v2_tag_width'))
+    return saved >= 170 && saved <= 380 ? saved : 220
+  })
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('fmo_v2_right_width'))
+    return saved >= 260 ? saved : 380
+  })
+
+  const treeWidthRef = useRef(treeWidth)
+  const tagPanelWidthRef = useRef(tagPanelWidth)
+  const rightWidthRef = useRef(rightWidth)
+
+  useEffect(() => {
+    treeWidthRef.current = treeWidth
+    tagPanelWidthRef.current = tagPanelWidth
+    rightWidthRef.current = rightWidth
+  }, [treeWidth, tagPanelWidth, rightWidth])
 
   const isDraggingTree = useRef(false)
   const isDraggingTagPanel = useRef(false)
@@ -144,6 +163,7 @@ export const App: React.FC = () => {
     const handleMouseUp = () => {
       isDraggingTree.current = false
       document.body.style.cursor = ''
+      localStorage.setItem('fmo_v2_tree_width', String(treeWidthRef.current))
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('mouseup', handleMouseUp)
     }
@@ -160,13 +180,14 @@ export const App: React.FC = () => {
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       if (!isDraggingTagPanel.current) return
-      const newWidth = Math.max(170, Math.min(380, moveEvent.clientX - treeWidth))
+      const newWidth = Math.max(170, Math.min(380, moveEvent.clientX - treeWidthRef.current))
       setTagPanelWidth(newWidth)
     }
 
     const handleMouseUp = () => {
       isDraggingTagPanel.current = false
       document.body.style.cursor = ''
+      localStorage.setItem('fmo_v2_tag_width', String(tagPanelWidthRef.current))
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('mouseup', handleMouseUp)
     }
@@ -183,13 +204,18 @@ export const App: React.FC = () => {
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       if (!isDraggingRight.current) return
-      const newWidth = Math.max(260, Math.min(680, window.innerWidth - moveEvent.clientX))
+      const maxWidth = Math.max(
+        680,
+        window.innerWidth - treeWidthRef.current - tagPanelWidthRef.current - 220
+      )
+      const newWidth = Math.max(260, Math.min(maxWidth, window.innerWidth - moveEvent.clientX))
       setRightWidth(newWidth)
     }
 
     const handleMouseUp = () => {
       isDraggingRight.current = false
       document.body.style.cursor = ''
+      localStorage.setItem('fmo_v2_right_width', String(rightWidthRef.current))
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('mouseup', handleMouseUp)
     }

@@ -17,7 +17,8 @@ import {
   TagSlotPreset,
   VideoBookmark,
   TempTrashItem,
-  EmptyTrashResult
+  EmptyTrashResult,
+  CustomThumbnailEntry
 } from './types'
 
 export type CustomElectronAPI = {
@@ -126,6 +127,14 @@ export type CustomElectronAPI = {
     patch: { startTime?: number; endTime?: number | null; label?: string }
   ) => Promise<VideoBookmark | null>
   deleteBookmark: (filePath: string, bookmarkId: string) => Promise<boolean>
+  clearBookmarksForFile: (filePath: string) => Promise<boolean>
+  applyTagToBookmark: (
+    filePath: string,
+    bookmarkId: string,
+    tagId: string,
+    action: 'add' | 'remove' | 'toggle'
+  ) => Promise<{ actionPerformed: 'add' | 'remove'; bookmark: VideoBookmark | null }>
+  setCustomThumbnail: (filePath: string, dataUrl: string) => Promise<CustomThumbnailEntry | null>
   moveToTempTrash: (items: FileEntry[]) => Promise<TempTrashItem[]>
   restoreFromTempTrash: (filePaths: string[]) => Promise<TempTrashItem[]>
   restoreAllTempTrash: () => Promise<TempTrashItem[]>
@@ -266,6 +275,20 @@ export const customApi: CustomElectronAPI = {
     ipcRenderer.invoke('bookmark:update', filePath, bookmarkId, patch),
   deleteBookmark: (filePath: string, bookmarkId: string): Promise<boolean> =>
     ipcRenderer.invoke('bookmark:delete', filePath, bookmarkId),
+  clearBookmarksForFile: (filePath: string): Promise<boolean> =>
+    ipcRenderer.invoke('bookmark:clearFile', filePath),
+  applyTagToBookmark: (
+    filePath: string,
+    bookmarkId: string,
+    tagId: string,
+    action: 'add' | 'remove' | 'toggle'
+  ): Promise<{ actionPerformed: 'add' | 'remove'; bookmark: VideoBookmark | null }> =>
+    ipcRenderer.invoke('bookmark:applyTag', filePath, bookmarkId, tagId, action),
+  setCustomThumbnail: (
+    filePath: string,
+    dataUrl: string
+  ): Promise<CustomThumbnailEntry | null> =>
+    ipcRenderer.invoke('thumbnail:setCustom', filePath, dataUrl),
   moveToTempTrash: (items: FileEntry[]): Promise<TempTrashItem[]> =>
     ipcRenderer.invoke('trash:moveToTemp', items),
   restoreFromTempTrash: (filePaths: string[]): Promise<TempTrashItem[]> =>

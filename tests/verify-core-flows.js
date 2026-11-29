@@ -847,6 +847,121 @@ async function runAllTests() {
     assert.ok(finalState && Array.isArray(finalState.workspaces))
   })
 
+  await test('5.8 Bookmark tagging (applyTagToBookmark), tag deletion cleanup & clearBookmarksForFile', async () => {
+    const bmVid = path.join(TEST_SOURCE_DIR, 'bm-tag-video.mp4')
+    createDummyFile(bmVid, 'bm-tag-content')
+
+    const tt = tagDbService.createTagType('BM Type', '#ef4444')
+    const tagA = tagDbService.createTag('BM Tag A', tt.id)
+    const tagB = tagDbService.createTag('BM Tag B', tt.id)
+    const bm1 = tagDbService.addBookmark(bmVid, { startTime: 3, endTime: 12 })
+    const bm2 = tagDbService.addBookmark(bmVid, { startTime: 20 })
+
+    // Toggle/add tags onto bookmark via IPC
+    const res1 = await ipcRendererMock.invoke('bookmark:applyTag', bmVid, bm1.id, tagA.id, 'add')
+    assert.strictEqual(res1.actionPerformed, 'add')
+    assert.deepStrictEqual(res1.bookmark.tagIds, [tagA.id])
+
+    const res2 = await ipcRendererMock.invoke('bookmark:applyTag', bmVid, bm1.id, tagB.id, 'toggle')
+    assert.strictEqual(res2.actionPerformed, 'add')
+    assert.strictEqual(res2.bookmark.tagIds.length, 2)
+
+    // Deleting tagA cleans up bookmark tagIds
+    tagDbService.deleteTag(tagA.id)
+    const afterTagDelete = tagDbService
+      .getState()
+      .bookmarks[normalizePathKey(bmVid)].find((b) => b.id === bm1.id)
+    assert.deepStrictEqual(afterTagDelete.tagIds, [tagB.id])
+
+    // Toggle off tagB removes tagIds
+    const res3 = await ipcRendererMock.invoke('bookmark:applyTag', bmVid, bm1.id, tagB.id, 'toggle')
+    assert.strictEqual(res3.actionPerformed, 'remove')
+    assert.strictEqual(res3.bookmark.tagIds, undefined)
+
+    // Clear all bookmarks for file
+    assert.strictEqual(tagDbService.getState().bookmarks[normalizePathKey(bmVid)].length, 2)
+    const cleared = await ipcRendererMock.invoke('bookmark:clearFile', bmVid)
+    assert.strictEqual(cleared, true)
+    assert.strictEqual(tagDbService.getState().bookmarks[normalizePathKey(bmVid)], undefined)
+    assert.ok(bm2.id)
+  })
+
+  await test('5.9 Custom thumbnail persistence, rename migration & emptyTempTrash cleanup', async () => {
+    const thumbVid = path.join(TEST_SOURCE_DIR, 'thumb-video.mp4')
+    const renamedVid = path.join(TEST_SOURCE_DIR, 'thumb-video-renamed.mp4')
+    createDummyFile(thumbVid, 'thumb-video-bytes')
+
+    // 1x1 tiny PNG/JPEG base64 payload
+    const dummyDataUrl =
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA='
+
+    const entry = await ipcRendererMock.invoke('thumbnail:setCustom', thumbVid, dummyDataUrl)
+    assert.ok(entry && entry.path && fs.existsSync(entry.path), 'Custom thumbnail file must exist on disk')
+
+    // Rename file via fs:renameFile IPC -> customThumbnails key must migrate
+    const renRes = await ipcRendererMock.invoke('fs:renameFile', thumbVid, 'thumb-video-renamed.mp4')
+    assert.strictEqual(renRes.success, true)
+    assert.strictEqual(fs.existsSync(renamedVid), true)
+    const afterRenameState = tagDbService.getState()
+    assert.strictEqual(afterRenameState.customThumbnails[normalizePathKey(thumbVid)], undefined)
+    assert.ok(afterRenameState.customThumbnails[normalizePathKey(renamedVid)])
+
+    // Move to temp trash and empty -> thumbnail file on disk & DB entry must be cleaned up
+    await ipcRendererMock.invoke('trash:moveToTemp', [
+      {
+        name: 'thumb-video-renamed.mp4',
+        path: renamedVid,
+        isDirectory: false,
+        size: 17,
+        mtime: Date.now(),
+        extension: 'mp4',
+        type: 'video'
+      }
+    ])
+    const emptyRes = await ipcRendererMock.invoke('trash:empty')
+    assert.strictEqual(emptyRes.deletedCount, 1)
+    assert.strictEqual(fs.existsSync(entry.path), false, 'Custom thumbnail file must be removed on emptyTempTrash')
+    assert.strictEqual(tagDbService.getState().customThumbnails[normalizePathKey(renamedVid)], undefined)
+  })
+
+  await test('5.10 shell:openFileLocation handles spaces & Unicode paths cleanly', async () => {
+    const unicodeSpacedFile = path.join(TEST_SOURCE_DIR, '폴더 테스트', '샘플 영상 #1.mp4')
+    createDummyFile(unicodeSpacedFile, 'unicode-spaced-content')
+    await ipcRendererMock.invoke('shell:openFileLocation', unicodeSpacedFile)
+    assert.strictEqual(fs.existsSync(unicodeSpacedFile), true)
+  })
+
+  await test('5.11 Customizable seek, bookmark & thumbnail hotkeys defaults and persistence', () => {
+    const freshDefaults = new ConfigStore()
+    const freshPath = path.join(TEST_ROOT, 'config', 'test-v21-hotkeys.json')
+    freshDefaults.setConfigPath(freshPath)
+    const defaults = freshDefaults.getSettings()
+    assert.strictEqual(defaults.hotkeys.bookmark, 'B')
+    assert.strictEqual(defaults.hotkeys.bookmarkEnd, 'N')
+    assert.strictEqual(defaults.hotkeys.setThumbnail, 'T')
+    assert.strictEqual(defaults.hotkeys.seekBackX, 'Ctrl+ArrowLeft')
+    assert.strictEqual(defaults.hotkeys.seekForwardX, 'Ctrl+ArrowRight')
+    assert.strictEqual(defaults.hotkeys.seekBackY, 'Shift+ArrowLeft')
+    assert.strictEqual(defaults.hotkeys.seekForwardY, 'Shift+ArrowRight')
+    assert.strictEqual(defaults.hotkeys.seekBackZ, 'Ctrl+Alt+ArrowLeft')
+    assert.strictEqual(defaults.hotkeys.seekForwardZ, 'Ctrl+Alt+ArrowRight')
+
+    freshDefaults.saveSettings({
+      hotkeys: {
+        ...defaults.hotkeys,
+        seekBackX: 'J',
+        seekForwardX: 'L',
+        setThumbnail: 'Ctrl+T'
+      }
+    })
+    const reloaded = new ConfigStore()
+    reloaded.setConfigPath(freshPath)
+    const s = reloaded.getSettings()
+    assert.strictEqual(s.hotkeys.seekBackX, 'J')
+    assert.strictEqual(s.hotkeys.seekForwardX, 'L')
+    assert.strictEqual(s.hotkeys.setThumbnail, 'Ctrl+T')
+  })
+
   // Cleanup test artifacts
   try {
     fs.rmSync(TEST_ROOT, { recursive: true, force: true })

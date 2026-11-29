@@ -92,6 +92,8 @@ interface ExplorerState {
   setTabPath: (tabId: string, newPath: string) => Promise<void>
   navigateBack: () => Promise<void>
   navigateForward: () => Promise<void>
+  navigateUp: () => Promise<void>
+  openSelectedFolder: () => Promise<void>
   refreshCurrentTab: () => Promise<void>
   setTabViewMode: (mode: 'details' | 'grid') => void
   setThumbnailSize: (size: number) => void
@@ -351,6 +353,30 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     }))
 
     await get().loadDirectory(nextPath)
+  },
+
+  navigateUp: async () => {
+    const { tabs, activeTabId, setTabPath } = get()
+    const activeTab = tabs.find((t) => t.id === activeTabId)
+    if (!activeTab) return
+    const cur = activeTab.path.replace(/[\\/]+$/, '')
+    const lastSlash = Math.max(cur.lastIndexOf('\\'), cur.lastIndexOf('/'))
+    if (lastSlash > 0) {
+      const parentPath = cur.slice(0, lastSlash)
+      const normalizedParent = parentPath.endsWith(':') ? `${parentPath}\\` : parentPath
+      if (normalizedParent.toLowerCase() !== activeTab.path.toLowerCase()) {
+        await setTabPath(activeTabId, normalizedParent)
+      }
+    } else if (lastSlash === 0 && cur.length > 1) {
+      await setTabPath(activeTabId, `${cur.slice(0, 1)}:\\`)
+    }
+  },
+
+  openSelectedFolder: async () => {
+    const { selectedFile, activeTabId, setTabPath } = get()
+    if (selectedFile && selectedFile.isDirectory) {
+      await setTabPath(activeTabId, selectedFile.path)
+    }
   },
 
   refreshCurrentTab: async () => {

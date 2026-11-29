@@ -21,7 +21,9 @@ import {
   Edit2,
   BookmarkCheck,
   Star,
-  Tag as TagIcon
+  Tag as TagIcon,
+  Shuffle,
+  SkipForward
 } from 'lucide-react'
 import { useExplorerStore, SortColumn } from '../store/useExplorerStore'
 import { useTagStore, normalizePathKey } from '../store/useTagStore'
@@ -60,6 +62,7 @@ export const FolderContents: React.FC = () => {
     setTabPath,
     navigateBack,
     navigateForward,
+    navigateUp,
     refreshCurrentTab,
     viewSource,
     files,
@@ -86,10 +89,17 @@ export const FolderContents: React.FC = () => {
     tagTypes,
     fileTags,
     bookmarks,
-    selectedTagIds,
+    selectedFileTagIds,
+    selectedBookmarkTagIds,
+    randomPlayEnabled,
+    randomRangeBookmarksOnly,
     tempTrash,
-    toggleTagFilter,
+    toggleFileTagFilter,
+    toggleBookmarkTagFilter,
     clearTagFilters,
+    toggleRandomPlay,
+    playNextRandom,
+    setRandomRangeBookmarksOnly,
     moveFilesToTempTrash,
     restoreFromTempTrash,
     restoreAllTempTrash,
@@ -378,17 +388,8 @@ export const FolderContents: React.FC = () => {
               />
             </button>
             <button
-              onClick={() => {
-                const cur = activeTab.path.replace(/[\\/]+$/, '')
-                const lastSlash = Math.max(cur.lastIndexOf('\\'), cur.lastIndexOf('/'))
-                if (lastSlash > 0) {
-                  const parentPath = cur.slice(0, lastSlash)
-                  setTabPath(activeTabId, parentPath.endsWith(':') ? parentPath + '\\' : parentPath)
-                } else if (lastSlash === 0) {
-                  setTabPath(activeTabId, cur.slice(0, 1) + ':\\')
-                }
-              }}
-              title="상위 폴더로 이동 (Alt + ↑)"
+              onClick={navigateUp}
+              title="상위 폴더로 이동 (Alt + ↑ / Backspace)"
               className="p-1 rounded hover:bg-zinc-800 text-zinc-300 hover:text-white transition flex items-center gap-1"
             >
               <FolderUp className="w-3.5 h-3.5 text-amber-400" />
@@ -546,6 +547,45 @@ export const FolderContents: React.FC = () => {
             </div>
           )}
 
+          {/* Random Play Controls */}
+          <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-zinc-900/80 border border-zinc-800 shrink-0">
+            <button
+              type="button"
+              onClick={toggleRandomPlay}
+              title="현재 목록의 동영상을 랜덤으로 연속 재생"
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition ${
+                randomPlayEnabled
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-zinc-300 hover:bg-zinc-800 hover:text-white'
+              }`}
+            >
+              <Shuffle className="w-3 h-3" />
+              <span>랜덤 재생</span>
+            </button>
+            {randomPlayEnabled && (
+              <button
+                type="button"
+                onClick={playNextRandom}
+                title="다음 랜덤 항목 재생"
+                className="p-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-emerald-300 transition"
+              >
+                <SkipForward className="w-3 h-3" />
+              </button>
+            )}
+            <label
+              className="flex items-center gap-1 cursor-pointer text-[10px] text-zinc-300 hover:text-white select-none pl-1 border-l border-zinc-800"
+              title="체크 시 시작~끝 범위가 지정된 구간 북마크만 랜덤 재생합니다"
+            >
+              <input
+                type="checkbox"
+                checked={randomRangeBookmarksOnly}
+                onChange={(e) => setRandomRangeBookmarksOnly(e.target.checked)}
+                className="rounded bg-zinc-950 border-zinc-700 text-red-500 focus:ring-0 cursor-pointer"
+              />
+              <span>구간 북마크만</span>
+            </label>
+          </div>
+
           <div className="text-[11px] text-zinc-500 font-mono shrink-0">{files.length} 항목</div>
         </div>
 
@@ -557,14 +597,14 @@ export const FolderContents: React.FC = () => {
                 <TagIcon className="w-3.5 h-3.5" />
                 <span>태그 필터 결과 ({files.length})</span>
               </span>
-              {Array.from(selectedTagIds).map((tid) => {
+              {Array.from(selectedFileTagIds).map((tid) => {
                 const tag = tagMap.get(tid)
                 if (!tag) return null
                 const type = typeMap.get(tag.typeId)
                 const color = tag.color || type?.color || '#3b82f6'
                 return (
                   <span
-                    key={tid}
+                    key={`ft-${tid}`}
                     style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
                   >
@@ -572,9 +612,30 @@ export const FolderContents: React.FC = () => {
                     <span>{tag.name}</span>
                     <button
                       type="button"
-                      onClick={() => toggleTagFilter(tid)}
+                      onClick={() => toggleFileTagFilter(tid)}
                       className="text-zinc-400 hover:text-white ml-0.5"
                       title="필터에서 제거"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                )
+              })}
+              {Array.from(selectedBookmarkTagIds).map((tid) => {
+                const tag = tagMap.get(tid)
+                if (!tag) return null
+                return (
+                  <span
+                    key={`bt-${tid}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-red-500/60 bg-red-950/40 text-[11px] text-red-200"
+                  >
+                    <Star className="w-2.5 h-2.5 text-red-400 fill-red-400" />
+                    <span>{tag.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleBookmarkTagFilter(tid)}
+                      className="text-red-300 hover:text-white ml-0.5"
+                      title="북마크 필터에서 제거"
                     >
                       <X className="w-3 h-3" />
                     </button>

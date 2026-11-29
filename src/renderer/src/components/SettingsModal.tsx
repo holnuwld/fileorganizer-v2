@@ -222,54 +222,112 @@ export const SettingsModal: React.FC = () => {
                 </div>
 
                 <div className="pt-4 border-t border-zinc-800">
-                  <h3 className="font-semibold text-zinc-200 mb-1">
-                    3단계 시간 건너뛰기 (Seek) 초 설정
-                  </h3>
+                  <div className="flex items-center justify-between mb-1">
+                    <h3 className="font-semibold text-zinc-200">
+                      3단계 시간 건너뛰기 (Seek) 초 및 단축키 설정
+                    </h3>
+                    {recordingKey && (
+                      <span className="text-[11px] font-medium text-amber-400 animate-pulse bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
+                        키 입력 대기 중... (ESC 취소)
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-zinc-400 mb-4">
-                    동영상 탐색 시 각 단축키 조합별 이동할 시간(초)을 지정합니다.
+                    동영상 탐색 시 이동할 시간(초)과 뒤로/앞으로 단축키 자체를 원하는 키로 설정할 수 있습니다.
                   </p>
                   <div className="grid grid-cols-3 gap-3">
-                    <div className="bg-zinc-800/50 p-3 rounded-lg border border-zinc-800">
-                      <label className="block text-xs text-zinc-400 mb-1 font-mono">
-                        Ctrl + ←/→ (X초)
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="60"
-                        value={settings.seekSecCtrl}
-                        onChange={(e) => handleUpdate('seekSecCtrl', Number(e.target.value))}
-                        className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-sm text-zinc-100"
-                      />
-                    </div>
-
-                    <div className="bg-zinc-800/50 p-3 rounded-lg border border-zinc-800">
-                      <label className="block text-xs text-zinc-400 mb-1 font-mono">
-                        Shift + ←/→ (Y초)
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="180"
-                        value={settings.seekSecShift}
-                        onChange={(e) => handleUpdate('seekSecShift', Number(e.target.value))}
-                        className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-sm text-zinc-100"
-                      />
-                    </div>
-
-                    <div className="bg-zinc-800/50 p-3 rounded-lg border border-zinc-800">
-                      <label className="block text-xs text-zinc-400 mb-1 font-mono">
-                        Ctrl + Alt + ←/→ (Z초)
-                      </label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="600"
-                        value={settings.seekSecCtrlAlt}
-                        onChange={(e) => handleUpdate('seekSecCtrlAlt', Number(e.target.value))}
-                        className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-sm text-zinc-100"
-                      />
-                    </div>
+                    {[
+                      {
+                        label: 'X초 (기본 5초)',
+                        secField: 'seekSecCtrl',
+                        secVal: settings.seekSecCtrl,
+                        min: 1,
+                        max: 60,
+                        backKey: 'seekBackX',
+                        backDefault: 'Ctrl+ArrowLeft',
+                        fwdKey: 'seekForwardX',
+                        fwdDefault: 'Ctrl+ArrowRight'
+                      },
+                      {
+                        label: 'Y초 (기본 15초)',
+                        secField: 'seekSecShift',
+                        secVal: settings.seekSecShift,
+                        min: 1,
+                        max: 180,
+                        backKey: 'seekBackY',
+                        backDefault: 'Shift+ArrowLeft',
+                        fwdKey: 'seekForwardY',
+                        fwdDefault: 'Shift+ArrowRight'
+                      },
+                      {
+                        label: 'Z초 (기본 60초)',
+                        secField: 'seekSecCtrlAlt',
+                        secVal: settings.seekSecCtrlAlt,
+                        min: 5,
+                        max: 600,
+                        backKey: 'seekBackZ',
+                        backDefault: 'Ctrl+Alt+ArrowLeft',
+                        fwdKey: 'seekForwardZ',
+                        fwdDefault: 'Ctrl+Alt+ArrowRight'
+                      }
+                    ].map((tier) => {
+                      const backVal =
+                        settings.hotkeys[tier.backKey as keyof typeof settings.hotkeys] ||
+                        tier.backDefault
+                      const fwdVal =
+                        settings.hotkeys[tier.fwdKey as keyof typeof settings.hotkeys] ||
+                        tier.fwdDefault
+                      return (
+                        <div
+                          key={tier.secField}
+                          className="bg-zinc-800/50 p-3 rounded-lg border border-zinc-800 space-y-2"
+                        >
+                          <label className="block text-xs text-zinc-300 font-medium">
+                            {tier.label}
+                          </label>
+                          <input
+                            type="number"
+                            min={tier.min}
+                            max={tier.max}
+                            value={tier.secVal}
+                            onChange={(e) => handleUpdate(tier.secField, Number(e.target.value))}
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-sm text-zinc-100"
+                          />
+                          <div className="space-y-1 pt-1 border-t border-zinc-800/80 text-[11px]">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 shrink-0">뒤로</span>
+                              <button
+                                type="button"
+                                onClick={() => setRecordingKey(tier.backKey)}
+                                className={`px-2 py-0.5 rounded font-mono truncate max-w-[125px] border transition ${
+                                  recordingKey === tier.backKey
+                                    ? 'bg-amber-500 text-black border-amber-400'
+                                    : 'bg-zinc-900 text-zinc-200 border-zinc-700 hover:border-blue-500'
+                                }`}
+                                title={backVal}
+                              >
+                                {recordingKey === tier.backKey ? '입력 중...' : backVal}
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-zinc-400 shrink-0">앞으로</span>
+                              <button
+                                type="button"
+                                onClick={() => setRecordingKey(tier.fwdKey)}
+                                className={`px-2 py-0.5 rounded font-mono truncate max-w-[125px] border transition ${
+                                  recordingKey === tier.fwdKey
+                                    ? 'bg-amber-500 text-black border-amber-400'
+                                    : 'bg-zinc-900 text-zinc-200 border-zinc-700 hover:border-blue-500'
+                                }`}
+                                title={fwdVal}
+                              >
+                                {recordingKey === tier.fwdKey ? '입력 중...' : fwdVal}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
 
@@ -397,8 +455,15 @@ export const SettingsModal: React.FC = () => {
                         { id: 'undo', label: '실행 취소 Undo (기본: Ctrl+Z)' },
                         { id: 'playPause', label: '동영상 재생 / 일시정지 (기본: Space)' },
                         { id: 'muteToggle', label: '음소거 토글 (기본: M)' },
-                        { id: 'bookmark', label: '동영상 북마크 추가 / 구간 완료 (기본: B)' },
-                        { id: 'bookmarkRange', label: '동영상 구간 북마크 시작/종료 (기본: Shift+B)' },
+                        { id: 'bookmark', label: '동영상 북마크 시작 / 위치 저장 (기본: B)' },
+                        { id: 'bookmarkEnd', label: '동영상 북마크 종료 지정 (기본: N)' },
+                        { id: 'setThumbnail', label: '현재 화면으로 썸네일 지정 (기본: T)' },
+                        { id: 'seekBackX', label: '동영상 X초 뒤로 건너뛰기 (기본: Ctrl+ArrowLeft)' },
+                        { id: 'seekForwardX', label: '동영상 X초 앞으로 건너뛰기 (기본: Ctrl+ArrowRight)' },
+                        { id: 'seekBackY', label: '동영상 Y초 뒤로 건너뛰기 (기본: Shift+ArrowLeft)' },
+                        { id: 'seekForwardY', label: '동영상 Y초 앞으로 건너뛰기 (기본: Shift+ArrowRight)' },
+                        { id: 'seekBackZ', label: '동영상 Z초 뒤로 건너뛰기 (기본: Ctrl+Alt+ArrowLeft)' },
+                        { id: 'seekForwardZ', label: '동영상 Z초 앞으로 건너뛰기 (기본: Ctrl+Alt+ArrowRight)' },
                         { id: 'deleteToTrash', label: '임시휴지통으로 이동 (기본: Delete)' },
                         { id: 'reindex', label: '워크스페이스 파일 다시 색인 (기본: Ctrl+Shift+R)' },
                         { id: 'toggleMode', label: '파일 이동 / 태그 관리 모드 전환 (기본: Ctrl+M)' }
