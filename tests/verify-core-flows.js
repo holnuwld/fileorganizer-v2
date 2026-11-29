@@ -33,6 +33,7 @@ const TEST_ROOT = path.join(
   `fmo-qa-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
 )
 const TEST_CONFIG_PATH = path.join(TEST_ROOT, 'config', 'test-config.json')
+const TEST_V2_DB_PATH = path.join(TEST_ROOT, 'config', 'test-v2-db.json')
 const TEST_SOURCE_DIR = path.join(TEST_ROOT, 'source')
 const TEST_TARGET_DIR = path.join(TEST_ROOT, 'targets', 'slot1')
 
@@ -90,12 +91,14 @@ require.cache[require.resolve('electron')] = {
 
 // Import services after electron mock is in place
 const { storeService, ConfigStore, DEFAULT_SETTINGS } = require('../src/main/store.ts')
+const { tagDbService, TagDbService, normalizePathKey } = require('../src/main/tag-db.ts')
 const { fsService, FsService, generateNonConflictingPath } = require('../src/main/fs-service.ts')
 const { filePathToMediaUrl, mediaUrlToFilePath, MEDIA_SCHEME } = require('../src/main/protocol.ts')
 const { registerIpcHandlers } = require('../src/main/ipc-handlers.ts')
 
 // Point store service to isolated test configuration
 storeService.setConfigPath(TEST_CONFIG_PATH)
+tagDbService.setDbPath(TEST_V2_DB_PATH)
 
 // Register IPC handlers into mock ipcMain
 registerIpcHandlers()
@@ -570,6 +573,278 @@ async function runAllTests() {
 
     const thumb = await ipcRendererMock.invoke('fs:getFileThumbnail', redoFile)
     assert.ok(thumb && thumb.startsWith('data:image/jpeg;base64,'))
+  })
+
+  // ---------------------------------------------------------
+  // SUITE 5: v2 Workspaces, Indexing, Tagging, Bookmarks, Temp Trash & Window Bounds
+  // ---------------------------------------------------------
+  suite('5. v2 Workspaces, Indexing, Tagging, Bookmarks, Temp Trash & Window Bounds')
+
+  await test('5.1 Window bounds persistence across cold-start ConfigStore reload', () => {
+    storeService.saveWindowBounds({
+      width: 1620,
+      height: 980,
+      x: 120,
+      y: 60,
+      isMaximized: false
+    })
+    const fresh = new ConfigStore()
+    fresh.setConfigPath(TEST_CONFIG_PATH)
+    const loaded = fresh.getWindowBounds()
+    assert.ok(loaded)
+    assert.strictEqual(loaded.width, 1620)
+    assert.strictEqual(loaded.height, 980)
+    assert.strictEqual(loaded.x, 120)
+    assert.strictEqual(loaded.y, 60)
+    assert.strictEqual(loaded.isMaximized, false)
+  })
+
+  await test('5.2 Multi-folder workspace CRUD & recursive reindexWorkspace', async () => {
+    const wsDirA = path.join(TEST_ROOT, 'ws-a')
+    const wsDirB = path.join(TEST_ROOT, 'ws-b')
+    const fileA1 = path.join(wsDirA, 'trip1.jpg')
+    const fileA2 = path.join(wsDirA, 'sub', 'clip1.mp4')
+    const fileB1 = path.join(wsDirB, 'night.mp4')
+    createDummyFile(fileA1, 'img-a1')
+    createDummyFile(fileA2, 'vid-a2')
+    createDummyFile(fileB1, 'vid-b1')
+
+    const ws = tagDbService.createWorkspace('Multi Folder WS', [wsDirA, wsDirB, wsDirA])
+    assert.strictEqual(ws.folders.length, 2, 'Duplicate workspace folders must be deduplicated')
+
+    const idxRes1 = await tagDbService.reindexWorkspace(ws.id)
+    assert.strictEqual(idxRes1.totalFiles, 3)
+    assert.strictEqual(idxRes1.addedCount, 3)
+    assert.strictEqual(idxRes1.removedCount, 0)
+
+    // Add a new file and remove one, then reindex
+    const fileB2 = path.join(wsDirB, 'extra.png')
+    createDummyFile(fileB2, 'img-b2')
+    fs.unlinkSync(fileA1)
+
+    const idxRes2 = await tagDbService.reindexWorkspace(ws.id)
+    assert.strictEqual(idxRes2.totalFiles, 3)
+    assert.strictEqual(idxRes2.addedCount, 1)
+    assert.strictEqual(idxRes2.removedCount, 1)
+  })
+
+  await test('5.3 Tag Types, Tags, applyTagToFiles & type-separated filtering', () => {
+    const db = tagDbService.getState()
+    const placeType = db.tagTypes.find((t) => t.name === '장소') || tagDbService.createTagType('장소', '#3b82f6')
+    const timeType = db.tagTypes.find((t) => t.name === '시간') || tagDbService.createTagType('시간', '#10b981')
+
+    const seoul = tagDbService.createTag('서울', placeType.id)
+    const busan = tagDbService.createTag('부산', placeType.id)
+    const night = tagDbService.createTag('밤', timeType.id)
+
+    const f1 = {
+      name: 'clip1.mp4',
+      path: path.join(TEST_ROOT, 'ws-a', 'sub', 'clip1.mp4'),
+      isDirectory: false,
+      size: 100,
+      mtime: 1,
+      extension: 'mp4',
+      type: 'video'
+    }
+    const f2 = {
+      name: 'night.mp4',
+      path: path.join(TEST_ROOT, 'ws-b', 'night.mp4'),
+      isDirectory: false,
+      size: 100,
+      mtime: 1,
+      extension: 'mp4',
+      type: 'video'
+    }
+    const f3 = {
+      name: 'extra.png',
+      path: path.join(TEST_ROOT, 'ws-b', 'extra.png'),
+      isDirectory: false,
+      size: 100,
+      mtime: 1,
+      extension: 'png',
+      type: 'image'
+    }
+
+    tagDbService.applyTagToFiles([f1], seoul.id, 'add')
+    tagDbService.applyTagToFiles([f1], night.id, 'add')
+    tagDbService.applyTagToFiles([f2], busan.id, 'add')
+    tagDbService.applyTagToFiles([f2], night.id, 'add')
+    tagDbService.applyTagToFiles([f3], seoul.id, 'add')
+
+    // Toggle removes when all targets already have the tag
+    const toggleRes = tagDbService.applyTagToFiles([f3], seoul.id, 'toggle')
+    assert.strictEqual(toggleRes.actionPerformed, 'remove')
+    tagDbService.applyTagToFiles([f3], seoul.id, 'add')
+
+    const freshState = tagDbService.getState()
+    const selectedIds = [seoul.id, busan.id, night.id]
+    const tagById = new Map(freshState.tags.map((t) => [t.id, t]))
+    const pool = [f1, f2, f3]
+
+    // Type-separated filtering: (서울 OR 부산) AND 밤 -> f1 and f2, NOT f3
+    const groupsByType = new Map()
+    for (const tid of selectedIds) {
+      const typeId = tagById.get(tid).typeId
+      if (!groupsByType.has(typeId)) groupsByType.set(typeId, new Set())
+      groupsByType.get(typeId).add(tid)
+    }
+    const typeAndResult = pool.filter((file) => {
+      const fTags = freshState.fileTags[normalizePathKey(file.path)] || []
+      for (const setForType of groupsByType.values()) {
+        if (!fTags.some((tid) => setForType.has(tid))) return false
+      }
+      return true
+    })
+    assert.strictEqual(typeAndResult.length, 2)
+    assert.ok(typeAndResult.some((f) => f.name === 'clip1.mp4'))
+    assert.ok(typeAndResult.some((f) => f.name === 'night.mp4'))
+
+    // All-AND filtering: none has all 3 tags
+    const allAndResult = pool.filter((file) => {
+      const fTags = freshState.fileTags[normalizePathKey(file.path)] || []
+      return selectedIds.every((tid) => fTags.includes(tid))
+    })
+    assert.strictEqual(allAndResult.length, 0)
+  })
+
+  await test('5.4 Tag Slots & Tag Slot Presets save/reload/delete roundtrip', () => {
+    const tags = tagDbService.getState().tags
+    assert.ok(tags.length >= 2)
+    const slots = { 1: tags[0].id, 10: tags[1].id }
+    const savedSlots = tagDbService.saveTagSlots(slots)
+    assert.strictEqual(savedSlots[1], tags[0].id)
+    assert.strictEqual(savedSlots[10], tags[1].id)
+
+    const preset = tagDbService.saveTagSlotPreset('여행 Preset', savedSlots)
+    assert.strictEqual(preset.name, '여행 Preset')
+
+    const freshDb = new TagDbService()
+    freshDb.setDbPath(TEST_V2_DB_PATH)
+    const loadedState = freshDb.getState()
+    assert.strictEqual(loadedState.tagSlots[1], tags[0].id)
+    assert.strictEqual(loadedState.tagSlotPresets.length, 1)
+    assert.strictEqual(loadedState.tagSlotPresets[0].slots[10], tags[1].id)
+
+    const deleted = tagDbService.deleteTagSlotPreset(preset.id)
+    assert.strictEqual(deleted, true)
+    assert.strictEqual(tagDbService.getState().tagSlotPresets.length, 0)
+  })
+
+  await test('5.5 Multiple Video Bookmarks per file (point, range & reversed auto-swap)', () => {
+    const vidPath = path.join(TEST_ROOT, 'ws-a', 'sub', 'clip1.mp4')
+    const bm1 = tagDbService.addBookmark(vidPath, { startTime: 42.5, label: 'Highlight' })
+    // Reversed start/end should normalize automatically
+    const bm2 = tagDbService.addBookmark(vidPath, { startTime: 25, endTime: 10 })
+    assert.strictEqual(bm2.startTime, 10)
+    assert.strictEqual(bm2.endTime, 25)
+
+    const list = tagDbService.getState().bookmarks[normalizePathKey(vidPath)]
+    assert.strictEqual(list.length, 2)
+    assert.strictEqual(list[0].id, bm2.id, 'Bookmarks must be sorted by startTime ascending')
+    assert.strictEqual(list[1].id, bm1.id)
+
+    const updated = tagDbService.updateBookmark(vidPath, bm1.id, { endTime: 55, label: 'Updated' })
+    assert.ok(updated && updated.endTime === 55 && updated.label === 'Updated')
+
+    const removed = tagDbService.deleteBookmark(vidPath, bm2.id)
+    assert.strictEqual(removed, true)
+    assert.strictEqual(tagDbService.getState().bookmarks[normalizePathKey(vidPath)].length, 1)
+  })
+
+  await test('5.6 Temporary Trash move, restore & physical emptyTempTrash cleanup', async () => {
+    const trashKeepPath = path.join(TEST_ROOT, 'ws-b', 'night.mp4')
+    const trashDeletePath = path.join(TEST_ROOT, 'ws-a', 'sub', 'clip1.mp4')
+
+    const entryKeep = {
+      name: 'night.mp4',
+      path: trashKeepPath,
+      isDirectory: false,
+      size: 6,
+      mtime: Date.now(),
+      extension: 'mp4',
+      type: 'video'
+    }
+    const entryDelete = {
+      name: 'clip1.mp4',
+      path: trashDeletePath,
+      isDirectory: false,
+      size: 6,
+      mtime: Date.now(),
+      extension: 'mp4',
+      type: 'video'
+    }
+
+    const trashed = tagDbService.moveToTempTrash([entryKeep, entryDelete])
+    assert.strictEqual(trashed.length, 2)
+    // Files must still exist on disk while in temporary trash
+    assert.strictEqual(fs.existsSync(trashKeepPath), true)
+    assert.strictEqual(fs.existsSync(trashDeletePath), true)
+
+    // Restore one item
+    const afterRestore = tagDbService.restoreFromTempTrash([trashKeepPath])
+    assert.strictEqual(afterRestore.length, 1)
+    assert.strictEqual(fs.existsSync(trashKeepPath), true)
+
+    // Empty trash physically deletes remaining item and cleans up tags/bookmarks/index
+    const emptyRes = await tagDbService.emptyTempTrash()
+    assert.strictEqual(emptyRes.deletedCount, 1)
+    assert.strictEqual(emptyRes.failedItems.length, 0)
+    assert.strictEqual(fs.existsSync(trashDeletePath), false, 'File must be physically deleted')
+    assert.strictEqual(fs.existsSync(trashKeepPath), true, 'Restored file must remain on disk')
+
+    const postState = tagDbService.getState()
+    assert.strictEqual(postState.tempTrash.length, 0)
+    assert.strictEqual(postState.fileTags[normalizePathKey(trashDeletePath)], undefined)
+    assert.strictEqual(postState.bookmarks[normalizePathKey(trashDeletePath)], undefined)
+  })
+
+  await test('5.7 New v2 IPC handler contracts roundtrip', async () => {
+    const ipcFile = path.join(TEST_SOURCE_DIR, 'ipc-v2-sample.mp4')
+    createDummyFile(ipcFile, 'ipc-v2-video')
+
+    const ws = await ipcRendererMock.invoke('workspace:create', 'IPC WS', [TEST_SOURCE_DIR])
+    assert.ok(ws && ws.id)
+    const idx = await ipcRendererMock.invoke('workspace:reindex', ws.id)
+    assert.ok(idx.totalFiles >= 1)
+
+    const tt = await ipcRendererMock.invoke('tagType:create', 'IPC Type', '#ec4899')
+    const tag = await ipcRendererMock.invoke('tag:create', 'IPC Tag', tt.id)
+    const fileEntry = {
+      name: 'ipc-v2-sample.mp4',
+      path: ipcFile,
+      isDirectory: false,
+      size: 12,
+      mtime: Date.now(),
+      extension: 'mp4',
+      type: 'video'
+    }
+    const applyRes = await ipcRendererMock.invoke('tag:applyToFiles', [fileEntry], tag.id, 'add')
+    assert.strictEqual(applyRes.actionPerformed, 'add')
+
+    const slotsRes = await ipcRendererMock.invoke('tag:saveSlots', { 1: tag.id })
+    assert.strictEqual(slotsRes[1], tag.id)
+    const presetRes = await ipcRendererMock.invoke('tag:savePreset', 'IPC Preset', slotsRes)
+    assert.strictEqual(presetRes.name, 'IPC Preset')
+
+    const bm = await ipcRendererMock.invoke('bookmark:add', ipcFile, {
+      startTime: 5,
+      endTime: 15,
+      label: 'Intro'
+    })
+    assert.strictEqual(bm.startTime, 5)
+    assert.strictEqual(bm.endTime, 15)
+
+    await ipcRendererMock.invoke('shell:openFileLocation', ipcFile)
+
+    const trashList = await ipcRendererMock.invoke('trash:moveToTemp', [fileEntry])
+    assert.strictEqual(trashList.length, 1)
+
+    const emptyRes = await ipcRendererMock.invoke('trash:empty')
+    assert.strictEqual(emptyRes.deletedCount, 1)
+    assert.strictEqual(fs.existsSync(ipcFile), false)
+
+    const finalState = await ipcRendererMock.invoke('db:getState')
+    assert.ok(finalState && Array.isArray(finalState.workspaces))
   })
 
   // Cleanup test artifacts

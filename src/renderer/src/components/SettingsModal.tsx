@@ -20,6 +20,22 @@ export const SettingsModal: React.FC = () => {
   const [savedFeedback, setSavedFeedback] = useState(false)
   const [recordingKey, setRecordingKey] = useState<string | null>(null)
 
+  const handleUpdate = async (field: string, value: unknown) => {
+    if (field.startsWith('hotkeys.')) {
+      const subKey = field.split('.')[1]
+      await updateSettings({
+        hotkeys: {
+          ...settings.hotkeys,
+          [subKey]: value
+        }
+      })
+    } else {
+      await updateSettings({ [field]: value })
+    }
+    setSavedFeedback(true)
+    setTimeout(() => setSavedFeedback(false), 1200)
+  }
+
   useEffect(() => {
     if (!recordingKey) return
 
@@ -47,22 +63,6 @@ export const SettingsModal: React.FC = () => {
   }, [recordingKey])
 
   if (!isSettingsOpen) return null
-
-  const handleUpdate = async (field: string, value: unknown) => {
-    if (field.startsWith('hotkeys.')) {
-      const subKey = field.split('.')[1]
-      await updateSettings({
-        hotkeys: {
-          ...settings.hotkeys,
-          [subKey]: value
-        }
-      })
-    } else {
-      await updateSettings({ [field]: value })
-    }
-    setSavedFeedback(true)
-    setTimeout(() => setSavedFeedback(false), 1200)
-  }
 
   const handleResetDefaults = async () => {
     await updateSettings(DEFAULT_SETTINGS)
@@ -205,6 +205,18 @@ export const SettingsModal: React.FC = () => {
                     />
                     <span className="text-zinc-300 text-xs">
                       파일 선택 시 즉시 자동 재생 (기본: 켜짐)
+                    </span>
+                  </label>
+
+                  <label className="flex items-center gap-3 cursor-pointer mt-2.5">
+                    <input
+                      type="checkbox"
+                      checked={settings.playFromBookmark}
+                      onChange={(e) => handleUpdate('playFromBookmark', e.target.checked)}
+                      className="rounded bg-zinc-800 border-zinc-700 text-amber-500 focus:ring-0"
+                    />
+                    <span className="text-zinc-300 text-xs">
+                      북마크 위치부터 재생 (저장된 북마크가 있을 때 첫 북마크 위치에서 시작)
                     </span>
                   </label>
                 </div>
@@ -384,7 +396,12 @@ export const SettingsModal: React.FC = () => {
                         },
                         { id: 'undo', label: '실행 취소 Undo (기본: Ctrl+Z)' },
                         { id: 'playPause', label: '동영상 재생 / 일시정지 (기본: Space)' },
-                        { id: 'muteToggle', label: '음소거 토글 (기본: M)' }
+                        { id: 'muteToggle', label: '음소거 토글 (기본: M)' },
+                        { id: 'bookmark', label: '동영상 북마크 추가 / 구간 완료 (기본: B)' },
+                        { id: 'bookmarkRange', label: '동영상 구간 북마크 시작/종료 (기본: Shift+B)' },
+                        { id: 'deleteToTrash', label: '임시휴지통으로 이동 (기본: Delete)' },
+                        { id: 'reindex', label: '워크스페이스 파일 다시 색인 (기본: Ctrl+Shift+R)' },
+                        { id: 'toggleMode', label: '파일 이동 / 태그 관리 모드 전환 (기본: Ctrl+M)' }
                       ].map((item) => {
                         const currentVal =
                           settings.hotkeys[item.id as keyof typeof settings.hotkeys] || ''

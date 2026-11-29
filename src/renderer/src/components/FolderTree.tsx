@@ -7,9 +7,11 @@ import {
   HardDrive,
   FolderPlus,
   RefreshCw,
-  Plus
+  Plus,
+  FolderKanban
 } from 'lucide-react'
 import { useExplorerStore } from '../store/useExplorerStore'
+import { useTagStore } from '../store/useTagStore'
 import { DriveInfo, FileEntry } from '../types'
 
 interface TreeNode {
@@ -23,8 +25,10 @@ interface TreeNode {
 
 export const FolderTree: React.FC = () => {
   const { tabs, activeTabId, setTabPath, refreshCurrentTab } = useExplorerStore()
+  const { workspaces, activeWorkspaceId, setWorkspaceModalOpen } = useTagStore()
   const activeTab = tabs.find((t) => t.id === activeTabId)
   const currentPath = activeTab?.path || 'C:\\'
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) || null
 
   const [drives, setDrives] = useState<TreeNode[]>([])
   const [treeData, setTreeData] = useState<Record<string, TreeNode[]>>({})
@@ -356,8 +360,57 @@ export const FolderTree: React.FC = () => {
         </div>
       </div>
 
-      {/* Tree list */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+      {/* Workspace Folders + Tree list */}
+      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        {/* Active Workspace Folders */}
+        <div className="mb-2 pb-2 border-b border-zinc-800/80 space-y-1">
+          <div className="flex items-center justify-between px-1.5 py-0.5">
+            <span className="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center gap-1">
+              <FolderKanban className="w-3 h-3 text-blue-400" />
+              <span>{activeWorkspace ? activeWorkspace.name : '워크스페이스'}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setWorkspaceModalOpen(true)}
+              className="text-[10px] text-blue-400 hover:text-blue-300 transition"
+              title="워크스페이스 폴더 설정"
+            >
+              설정
+            </button>
+          </div>
+
+          {activeWorkspace && activeWorkspace.folders.length > 0 ? (
+            activeWorkspace.folders.map((folder) => {
+              const name = folder.split('\\').pop() || folder.split('/').pop() || folder
+              const isSelected = currentPath.toLowerCase() === folder.toLowerCase()
+              return (
+                <button
+                  key={folder}
+                  type="button"
+                  onClick={() => handleSelectFolder(folder)}
+                  title={folder}
+                  className={`w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-xs text-left transition ${
+                    isSelected
+                      ? 'bg-blue-600/20 text-blue-400 font-medium'
+                      : 'text-zinc-300 hover:bg-zinc-800/60 hover:text-white'
+                  }`}
+                >
+                  <Folder className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <span className="truncate">{name}</span>
+                </button>
+              )
+            })
+          ) : (
+            <button
+              type="button"
+              onClick={() => setWorkspaceModalOpen(true)}
+              className="w-full px-2 py-1.5 rounded-md border border-dashed border-zinc-800 hover:border-zinc-700 text-[11px] text-zinc-500 hover:text-zinc-300 text-left transition"
+            >
+              + 워크스페이스 폴더 지정...
+            </button>
+          )}
+        </div>
+
         {drives.map((drive) => renderItem(drive, 0))}
       </div>
     </div>

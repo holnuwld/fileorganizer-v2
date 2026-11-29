@@ -29,9 +29,100 @@ export type PresetConfig = {
   targetSlots: Record<number, TargetFolderSlot | null>
 }
 
+export type AppMode = 'move' | 'tag'
+
+export type TagFilterLogic = 'type-and-within-or' | 'all-and'
+
+export type WindowBounds = {
+  width: number
+  height: number
+  x?: number
+  y?: number
+  isMaximized?: boolean
+}
+
+export type Workspace = {
+  id: string
+  name: string
+  folders: string[]
+  createdAt: number
+  lastIndexedAt?: number
+}
+
+export type TagType = {
+  id: string
+  name: string
+  color: string
+  order: number
+}
+
+export type Tag = {
+  id: string
+  name: string
+  typeId: string
+  color?: string
+  createdAt: number
+}
+
+export type TagSlotPreset = {
+  id: string
+  name: string
+  createdAt: number
+  slots: Record<number, string | null>
+}
+
+export type VideoBookmark = {
+  id: string
+  startTime: number
+  endTime?: number
+  label?: string
+  createdAt: number
+}
+
+export type TempTrashItem = FileEntry & {
+  deletedAt: number
+}
+
+export type IndexedFileEntry = FileEntry & {
+  workspaceFolder: string
+}
+
+export type IndexResult = {
+  workspaceId: string
+  totalFiles: number
+  addedCount: number
+  removedCount: number
+  durationMs: number
+  indexedAt: number
+}
+
+export type EmptyTrashResult = {
+  deletedCount: number
+  failedItems: { path: string; error: string }[]
+}
+
+export type TagDatabaseState = {
+  workspaces: Workspace[]
+  activeWorkspaceId: string | null
+  tagTypes: TagType[]
+  tags: Tag[]
+  fileTags: Record<string, string[]>
+  knownFiles: Record<string, FileEntry>
+  tagSlots: Record<number, string | null>
+  tagSlotPresets: TagSlotPreset[]
+  bookmarks: Record<string, VideoBookmark[]>
+  tempTrash: TempTrashItem[]
+  indexedFiles: Record<string, IndexedFileEntry[]>
+}
+
 export type Settings = {
   // Appearance
   theme: 'dark' | 'light'
+
+  // v2 Mode & Options
+  appMode: AppMode
+  playFromBookmark: boolean
+  tagFilterLogic: TagFilterLogic
 
   // Video settings
   autoPlayVideo: boolean
@@ -89,6 +180,11 @@ export type Settings = {
     rename: string
     refresh: string
     assignNextSlot: string
+    bookmark: string
+    bookmarkRange: string
+    deleteToTrash: string
+    reindex: string
+    toggleMode: string
   }
 }
 

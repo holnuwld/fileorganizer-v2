@@ -14,9 +14,18 @@ import {
   ArrowUp,
   ArrowDown,
   RefreshCw,
-  Check
+  Check,
+  FolderOpen,
+  Trash2,
+  RotateCcw,
+  Edit2,
+  BookmarkCheck,
+  Star,
+  Tag as TagIcon
 } from 'lucide-react'
 import { useExplorerStore, SortColumn } from '../store/useExplorerStore'
+import { useTagStore, normalizePathKey } from '../store/useTagStore'
+import { useSettingsStore } from '../store/useSettingsStore'
 import { FileEntry } from '../types'
 
 import { VideoThumbnail } from './VideoThumbnail'
@@ -52,22 +61,42 @@ export const FolderContents: React.FC = () => {
     navigateBack,
     navigateForward,
     refreshCurrentTab,
+    viewSource,
     files,
     selectedFileIndex,
     selectedFilePaths,
     clearSelection,
     clipboard,
     selectFile,
+    exitVirtualViewAndReloadFolder,
     isLoadingFiles,
     sortColumn,
     sortDirection,
     setSort,
     toggleSortDirection,
     renamingFile,
+    startRename,
     cancelRename,
     commitRename,
     createNewFolderInCurrentTab
   } = useExplorerStore()
+
+  const {
+    tags,
+    tagTypes,
+    fileTags,
+    bookmarks,
+    selectedTagIds,
+    tempTrash,
+    toggleTagFilter,
+    clearTagFilters,
+    moveFilesToTempTrash,
+    restoreFromTempTrash,
+    restoreAllTempTrash,
+    setEmptyTrashModalOpen
+  } = useTagStore()
+
+  const { settings, setPlayFromBookmark } = useSettingsStore()
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0]
   const viewMode = activeTab?.viewMode || 'details'
@@ -83,6 +112,33 @@ export const FolderContents: React.FC = () => {
 
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false)
   const sortMenuRef = useRef<HTMLDivElement>(null)
+
+  const [fileContextMenu, setFileContextMenu] = useState<{
+    x: number
+    y: number
+    file: FileEntry
+  } | null>(null)
+
+  const tagMap = React.useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
+  const typeMap = React.useMemo(() => new Map(tagTypes.map((t) => [t.id, t])), [tagTypes])
+
+  // Close context menu on outside click, Escape, or scroll
+  useEffect(() => {
+    if (!fileContextMenu) return
+    const close = () => setFileContextMenu(null)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close()
+    }
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', onKey)
+    const el = containerRef.current
+    el?.addEventListener('scroll', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('keydown', onKey)
+      el?.removeEventListener('scroll', close)
+    }
+  }, [fileContextMenu])
 
   // Close sort menu on click outside
   useEffect(() => {
@@ -206,6 +262,29 @@ export const FolderContents: React.FC = () => {
     if (file.isDirectory) {
       setTabPath(activeTabId, file.path)
     }
+  }
+
+  const handleFileContextMenu = (e: React.MouseEvent, file: FileEntry, idx: number) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!selectedFilePaths.has(file.path)) {
+      selectFile(idx)
+    }
+    setFileContextMenu({ x: e.clientX, y: e.clientY, file })
+  }
+
+  const getContextTargetFiles = (clickedFile: FileEntry): FileEntry[] => {
+    const selected = files.filter((f) => selectedFilePaths.has(f.path))
+    return selected.length > 0 ? selected : [clickedFile]
+  }
+
+  const getFileTagObjects = (filePath: string) => {
+    const ids = fileTags[normalizePathKey(filePath)] || []
+    return ids.map((id) => tagMap.get(id)).filter((t): t is NonNullable<typeof t> => Boolean(t))
+  }
+
+  const getFileBookmarkCount = (filePath: string) => {
+    return (bookmarks[normalizePathKey(filePath)] || []).length
   }
 
   const renderSortIcon = (col: SortColumn) => {
@@ -469,6 +548,111 @@ export const FolderContents: React.FC = () => {
 
           <div className="text-[11px] text-zinc-500 font-mono shrink-0">{files.length} 항목</div>
         </div>
+
+        {/* Virtual View Banner: Tag Filtered Results OR Temporary Trash */}
+        {viewSource === 'tags' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-blue-950/30 border-t border-blue-500/30 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="flex items-center gap-1 text-[11px] font-semibold text-blue-300 mr-1">
+                <TagIcon className="w-3.5 h-3.5" />
+                <span>태그 필터 결과 ({files.length})</span>
+              </span>
+              {Array.from(selectedTagIds).map((tid) => {
+                const tag = tagMap.get(tid)
+                if (!tag) return null
+                const type = typeMap.get(tag.typeId)
+                const color = tag.color || type?.color || '#3b82f6'
+                return (
+                  <span
+                    key={tid}
+                    style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
+                  >
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
+                    <span>{tag.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleTagFilter(tid)}
+                      className="text-zinc-400 hover:text-white ml-0.5"
+                      title="필터에서 제거"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                )
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="flex items-center gap-1.5 cursor-pointer text-[11px] text-amber-300 hover:text-amber-200 select-none">
+                <input
+                  type="checkbox"
+                  checked={settings.playFromBookmark}
+                  onChange={(e) => setPlayFromBookmark(e.target.checked)}
+                  className="rounded bg-zinc-900 border-zinc-700 text-amber-500 focus:ring-0 cursor-pointer"
+                />
+                <BookmarkCheck className="w-3.5 h-3.5" />
+                <span>북마크 위치부터 재생</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={clearTagFilters}
+                className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-200 transition"
+              >
+                폴더 보기로 돌아가기
+              </button>
+            </div>
+          </div>
+        )}
+
+        {viewSource === 'trash' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-red-950/30 border-t border-red-500/30 text-xs">
+            <div className="flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-red-400" />
+              <span className="font-semibold text-red-200">
+                임시휴지통 ({tempTrash.length}개 ·{' '}
+                {formatBytes(tempTrash.reduce((acc, item) => acc + (item.size || 0), 0))})
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={selectedFilePaths.size === 0}
+                onClick={() => restoreFromTempTrash(Array.from(selectedFilePaths))}
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-emerald-300 disabled:opacity-40 transition"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>선택 복원</span>
+              </button>
+              <button
+                type="button"
+                disabled={tempTrash.length === 0}
+                onClick={() => restoreAllTempTrash()}
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-200 disabled:opacity-40 transition"
+              >
+                <span>모두 복원</span>
+              </button>
+              <button
+                type="button"
+                disabled={tempTrash.length === 0}
+                onClick={() => setEmptyTrashModalOpen(true)}
+                className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold disabled:opacity-40 transition"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>휴지통 비우기</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => exitVirtualViewAndReloadFolder()}
+                className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-300 transition"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 2. Main Contents Body (Details Table vs Thumbnail Grid) */}
@@ -480,8 +664,22 @@ export const FolderContents: React.FC = () => {
           </div>
         ) : files.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-zinc-500 gap-2">
-            <Folder className="w-10 h-10 stroke-[1.2] text-zinc-600" />
-            <span className="text-xs">폴더가 비어 있습니다</span>
+            {viewSource === 'trash' ? (
+              <>
+                <Trash2 className="w-10 h-10 stroke-[1.2] text-zinc-600" />
+                <span className="text-xs">임시휴지통이 비어 있습니다</span>
+              </>
+            ) : viewSource === 'tags' ? (
+              <>
+                <TagIcon className="w-10 h-10 stroke-[1.2] text-zinc-600" />
+                <span className="text-xs">선택한 태그 조건에 일치하는 파일이 없습니다</span>
+              </>
+            ) : (
+              <>
+                <Folder className="w-10 h-10 stroke-[1.2] text-zinc-600" />
+                <span className="text-xs">폴더가 비어 있습니다</span>
+              </>
+            )}
           </div>
         ) : viewMode === 'details' ? (
           /* DETAILS VIEW: Sortable Table */
@@ -531,6 +729,8 @@ export const FolderContents: React.FC = () => {
                 const isSelected = selectedFilePaths.has(file.path)
                 const isCut =
                   clipboard?.op === 'cut' && clipboard.files.some((f) => f.path === file.path)
+                const fileTagList = getFileTagObjects(file.path)
+                const bmCount = getFileBookmarkCount(file.path)
                 return (
                   <tr
                     key={file.path}
@@ -561,6 +761,7 @@ export const FolderContents: React.FC = () => {
                       }
                     }}
                     onDoubleClick={() => handleRowDoubleClick(file)}
+                    onContextMenu={(e) => handleFileContextMenu(e, file, idx)}
                     className={`cursor-pointer transition select-none ${
                       isCut ? 'opacity-40' : ''
                     } ${
@@ -570,7 +771,7 @@ export const FolderContents: React.FC = () => {
                     }`}
                   >
                     <td className="py-1.5 px-3 truncate max-w-xs">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         {getFileIcon(file)}
                         {renamingFile?.path === file.path ? (
                           <input
@@ -591,6 +792,45 @@ export const FolderContents: React.FC = () => {
                           />
                         ) : (
                           <span className="truncate">{file.name}</span>
+                        )}
+
+                        {bmCount > 0 && (
+                          <span
+                            title={`동영상 북마크 ${bmCount}개`}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-mono shrink-0"
+                          >
+                            <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                            <span>{bmCount}</span>
+                          </span>
+                        )}
+
+                        {fileTagList.length > 0 && (
+                          <div className="flex items-center gap-1 shrink-0 ml-auto">
+                            {fileTagList.slice(0, 3).map((tag) => {
+                              const tColor = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
+                              return (
+                                <span
+                                  key={tag.id}
+                                  style={{
+                                    borderColor: `${tColor}66`,
+                                    backgroundColor: `${tColor}20`
+                                  }}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0 rounded border text-[10px] text-zinc-200"
+                                >
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full"
+                                    style={{ backgroundColor: tColor }}
+                                  />
+                                  <span className="max-w-[60px] truncate">{tag.name}</span>
+                                </span>
+                              )
+                            })}
+                            {fileTagList.length > 3 && (
+                              <span className="text-[10px] text-zinc-400 font-mono">
+                                +{fileTagList.length - 3}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </td>
@@ -624,6 +864,8 @@ export const FolderContents: React.FC = () => {
                 typeof window !== 'undefined' && window.electronAPI?.getMediaUrl
                   ? window.electronAPI.getMediaUrl(file.path)
                   : `media://local/${encodeURI(file.path.replace(/\\/g, '/'))}`
+              const fileTagList = getFileTagObjects(file.path)
+              const bmCount = getFileBookmarkCount(file.path)
 
               return (
                 <div
@@ -655,6 +897,7 @@ export const FolderContents: React.FC = () => {
                     }
                   }}
                   onDoubleClick={() => handleRowDoubleClick(file)}
+                  onContextMenu={(e) => handleFileContextMenu(e, file, idx)}
                   className={`group flex flex-col rounded-lg border overflow-hidden cursor-pointer transition-all duration-100 ${
                     isCut ? 'opacity-40' : ''
                   } ${
@@ -689,6 +932,39 @@ export const FolderContents: React.FC = () => {
                       />
                     ) : (
                       <FileIcon className="w-8 h-8 text-zinc-500" />
+                    )}
+
+                    {/* Bookmark badge */}
+                    {bmCount > 0 && (
+                      <span
+                        title={`동영상 북마크 ${bmCount}개`}
+                        className="absolute top-1 left-1 inline-flex items-center gap-0.5 bg-black/80 border border-amber-500/50 px-1 py-0.5 rounded text-[9px] font-mono text-amber-300"
+                      >
+                        <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                        <span>{bmCount}</span>
+                      </span>
+                    )}
+
+                    {/* Tag dots overlay */}
+                    {fileTagList.length > 0 && (
+                      <div className="absolute top-1 right-1 flex items-center gap-0.5 bg-black/75 px-1 py-0.5 rounded">
+                        {fileTagList.slice(0, 3).map((tag) => {
+                          const tColor = tag.color || typeMap.get(tag.typeId)?.color || '#3b82f6'
+                          return (
+                            <span
+                              key={tag.id}
+                              title={tag.name}
+                              className="w-2 h-2 rounded-full"
+                              style={{ backgroundColor: tColor }}
+                            />
+                          )
+                        })}
+                        {fileTagList.length > 3 && (
+                          <span className="text-[9px] text-zinc-300 font-mono">
+                            +{fileTagList.length - 3}
+                          </span>
+                        )}
+                      </div>
                     )}
 
                     {/* File type badge */}
@@ -733,6 +1009,91 @@ export const FolderContents: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* File Right-Click Context Menu */}
+      {fileContextMenu && (
+        <div
+          style={{
+            left: Math.min(fileContextMenu.x, window.innerWidth - 220),
+            top: Math.min(fileContextMenu.y, window.innerHeight - 140)
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed z-50 w-52 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl py-1.5 text-xs"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const target = fileContextMenu.file
+              setFileContextMenu(null)
+              window.electronAPI?.openFileLocation(target.path)
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 transition"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-blue-400" />
+            <span>파일위치 열기</span>
+          </button>
+
+          {viewSource !== 'trash' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const targets = getContextTargetFiles(fileContextMenu.file)
+                  setFileContextMenu(null)
+                  moveFilesToTempTrash(targets)
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-950/50 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  임시휴지통으로
+                  {getContextTargetFiles(fileContextMenu.file).length > 1
+                    ? ` (${getContextTargetFiles(fileContextMenu.file).length})`
+                    : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = fileContextMenu.file
+                  setFileContextMenu(null)
+                  startRename(target)
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 transition"
+              >
+                <Edit2 className="w-3.5 h-3.5 text-zinc-400" />
+                <span>이름 바꾸기 (F2)</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const targets = getContextTargetFiles(fileContextMenu.file).map((f) => f.path)
+                  setFileContextMenu(null)
+                  restoreFromTempTrash(targets)
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-emerald-400 hover:bg-zinc-800 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>임시휴지통에서 복원</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFileContextMenu(null)
+                  setEmptyTrashModalOpen(true)
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-950/50 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>휴지통 비우기...</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }

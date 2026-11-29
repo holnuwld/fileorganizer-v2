@@ -47,11 +47,17 @@ html.light body {
 
 html.light header,
 html.light .bg-zinc-900,
+html.light .bg-zinc-900\/20,
+html.light .bg-zinc-900\/30,
+html.light .bg-zinc-900\/40,
+html.light .bg-zinc-900\/50,
 html.light .bg-zinc-900\/60,
 html.light .bg-zinc-900\/70,
 html.light .bg-zinc-950,
 html.light .bg-zinc-950\/40,
+html.light .bg-zinc-950\/50,
 html.light .bg-zinc-950\/60,
+html.light .bg-zinc-950\/70,
 html.light .bg-zinc-950\/80,
 html.light .bg-zinc-950\/90 {
   background-color: #ffffff !important;
@@ -219,6 +225,10 @@ body {
 }
 
 .animate-slot-copy {
+  animation: slotPulseCopy 1000ms ease-out forwards;
+}
+
+.animate-slot-tag {
   animation: slotPulseCopy 1000ms ease-out forwards;
 }
 

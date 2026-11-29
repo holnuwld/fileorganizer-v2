@@ -8,7 +8,16 @@ import {
   Settings,
   UndoAction,
   FileOperationResult,
-  PresetConfig
+  PresetConfig,
+  TagDatabaseState,
+  Workspace,
+  IndexResult,
+  TagType,
+  Tag,
+  TagSlotPreset,
+  VideoBookmark,
+  TempTrashItem,
+  EmptyTrashResult
 } from './types'
 
 export type CustomElectronAPI = {
@@ -74,7 +83,53 @@ export type CustomElectronAPI = {
   // Native Dialogs & Shell
   selectFolder: () => Promise<string | null>
   showItemInFolder: (filePath: string) => Promise<void>
+  openFileLocation: (filePath: string) => Promise<void>
   openPath: (filePath: string) => Promise<string>
+
+  // v2 Tag Database, Workspaces, Bookmarks & Temp Trash
+  getTagDbState: () => Promise<TagDatabaseState>
+  createWorkspace: (name: string, folders: string[]) => Promise<Workspace>
+  updateWorkspace: (
+    id: string,
+    patch: { name?: string; folders?: string[] }
+  ) => Promise<Workspace | null>
+  deleteWorkspace: (id: string) => Promise<boolean>
+  setActiveWorkspace: (id: string | null) => Promise<boolean>
+  reindexWorkspace: (workspaceId: string) => Promise<IndexResult>
+  createTagType: (name: string, color: string) => Promise<TagType>
+  updateTagType: (
+    id: string,
+    patch: { name?: string; color?: string; order?: number }
+  ) => Promise<TagType | null>
+  deleteTagType: (id: string) => Promise<boolean>
+  createTag: (name: string, typeId: string, color?: string) => Promise<Tag>
+  updateTag: (
+    id: string,
+    patch: { name?: string; typeId?: string; color?: string }
+  ) => Promise<Tag | null>
+  deleteTag: (id: string) => Promise<boolean>
+  applyTagToFiles: (
+    files: FileEntry[],
+    tagId: string,
+    action: 'add' | 'remove' | 'toggle'
+  ) => Promise<{ actionPerformed: 'add' | 'remove'; updatedPaths: string[] }>
+  saveTagSlots: (slots: Record<number, string | null>) => Promise<Record<number, string | null>>
+  saveTagSlotPreset: (name: string, slots: Record<number, string | null>) => Promise<TagSlotPreset>
+  deleteTagSlotPreset: (id: string) => Promise<boolean>
+  addBookmark: (
+    filePath: string,
+    input: { startTime: number; endTime?: number; label?: string }
+  ) => Promise<VideoBookmark>
+  updateBookmark: (
+    filePath: string,
+    bookmarkId: string,
+    patch: { startTime?: number; endTime?: number | null; label?: string }
+  ) => Promise<VideoBookmark | null>
+  deleteBookmark: (filePath: string, bookmarkId: string) => Promise<boolean>
+  moveToTempTrash: (items: FileEntry[]) => Promise<TempTrashItem[]>
+  restoreFromTempTrash: (filePaths: string[]) => Promise<TempTrashItem[]>
+  restoreAllTempTrash: () => Promise<TempTrashItem[]>
+  emptyTempTrash: () => Promise<EmptyTrashResult>
 
   // Media helper
   getMediaUrl: (filePath: string) => string
@@ -156,7 +211,67 @@ export const customApi: CustomElectronAPI = {
   selectFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:selectFolder'),
   showItemInFolder: (filePath: string): Promise<void> =>
     ipcRenderer.invoke('shell:showItemInFolder', filePath),
+  openFileLocation: (filePath: string): Promise<void> =>
+    ipcRenderer.invoke('shell:openFileLocation', filePath),
   openPath: (filePath: string): Promise<string> => ipcRenderer.invoke('shell:openPath', filePath),
+
+  // v2 Tag Database, Workspaces, Bookmarks & Temp Trash
+  getTagDbState: (): Promise<TagDatabaseState> => ipcRenderer.invoke('db:getState'),
+  createWorkspace: (name: string, folders: string[]): Promise<Workspace> =>
+    ipcRenderer.invoke('workspace:create', name, folders),
+  updateWorkspace: (
+    id: string,
+    patch: { name?: string; folders?: string[] }
+  ): Promise<Workspace | null> => ipcRenderer.invoke('workspace:update', id, patch),
+  deleteWorkspace: (id: string): Promise<boolean> => ipcRenderer.invoke('workspace:delete', id),
+  setActiveWorkspace: (id: string | null): Promise<boolean> =>
+    ipcRenderer.invoke('workspace:setActive', id),
+  reindexWorkspace: (workspaceId: string): Promise<IndexResult> =>
+    ipcRenderer.invoke('workspace:reindex', workspaceId),
+  createTagType: (name: string, color: string): Promise<TagType> =>
+    ipcRenderer.invoke('tagType:create', name, color),
+  updateTagType: (
+    id: string,
+    patch: { name?: string; color?: string; order?: number }
+  ): Promise<TagType | null> => ipcRenderer.invoke('tagType:update', id, patch),
+  deleteTagType: (id: string): Promise<boolean> => ipcRenderer.invoke('tagType:delete', id),
+  createTag: (name: string, typeId: string, color?: string): Promise<Tag> =>
+    ipcRenderer.invoke('tag:create', name, typeId, color),
+  updateTag: (
+    id: string,
+    patch: { name?: string; typeId?: string; color?: string }
+  ): Promise<Tag | null> => ipcRenderer.invoke('tag:update', id, patch),
+  deleteTag: (id: string): Promise<boolean> => ipcRenderer.invoke('tag:delete', id),
+  applyTagToFiles: (
+    files: FileEntry[],
+    tagId: string,
+    action: 'add' | 'remove' | 'toggle'
+  ): Promise<{ actionPerformed: 'add' | 'remove'; updatedPaths: string[] }> =>
+    ipcRenderer.invoke('tag:applyToFiles', files, tagId, action),
+  saveTagSlots: (slots: Record<number, string | null>): Promise<Record<number, string | null>> =>
+    ipcRenderer.invoke('tag:saveSlots', slots),
+  saveTagSlotPreset: (name: string, slots: Record<number, string | null>): Promise<TagSlotPreset> =>
+    ipcRenderer.invoke('tag:savePreset', name, slots),
+  deleteTagSlotPreset: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('tag:deletePreset', id),
+  addBookmark: (
+    filePath: string,
+    input: { startTime: number; endTime?: number; label?: string }
+  ): Promise<VideoBookmark> => ipcRenderer.invoke('bookmark:add', filePath, input),
+  updateBookmark: (
+    filePath: string,
+    bookmarkId: string,
+    patch: { startTime?: number; endTime?: number | null; label?: string }
+  ): Promise<VideoBookmark | null> =>
+    ipcRenderer.invoke('bookmark:update', filePath, bookmarkId, patch),
+  deleteBookmark: (filePath: string, bookmarkId: string): Promise<boolean> =>
+    ipcRenderer.invoke('bookmark:delete', filePath, bookmarkId),
+  moveToTempTrash: (items: FileEntry[]): Promise<TempTrashItem[]> =>
+    ipcRenderer.invoke('trash:moveToTemp', items),
+  restoreFromTempTrash: (filePaths: string[]): Promise<TempTrashItem[]> =>
+    ipcRenderer.invoke('trash:restore', filePaths),
+  restoreAllTempTrash: (): Promise<TempTrashItem[]> => ipcRenderer.invoke('trash:restoreAll'),
+  emptyTempTrash: (): Promise<EmptyTrashResult> => ipcRenderer.invoke('trash:empty'),
 
   // Media helper
   getMediaUrl: (filePath: string): string => {

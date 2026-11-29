@@ -1,6 +1,9 @@
 import { ipcMain, dialog, shell, nativeImage } from 'electron'
+import { spawn } from 'node:child_process'
+import path from 'node:path'
 import { fsService } from './fs-service'
 import { storeService } from './store'
+import { tagDbService } from './tag-db'
 import {
   ConflictResolution,
   FileEntry,
@@ -8,7 +11,16 @@ import {
   FileOperationResult,
   Settings,
   TargetFolderSlot,
-  UndoAction
+  UndoAction,
+  TagDatabaseState,
+  Workspace,
+  IndexResult,
+  TagType,
+  Tag,
+  TagSlotPreset,
+  VideoBookmark,
+  TempTrashItem,
+  EmptyTrashResult
 } from '../preload/types'
 
 /**
@@ -59,7 +71,11 @@ export function registerIpcHandlers(): void {
       oldPath: string,
       newName: string
     ): Promise<{ success: boolean; newPath?: string; error?: string }> => {
-      return await fsService.renameFile(oldPath, newName)
+      const res = await fsService.renameFile(oldPath, newName)
+      if (res.success && res.newPath) {
+        tagDbService.handleFilePathChanged(oldPath, res.newPath)
+      }
+      return res
     }
   )
 
@@ -72,7 +88,11 @@ export function registerIpcHandlers(): void {
       resolution: ConflictResolution = 'ask',
       slotNumber?: number
     ): Promise<FileOperationResult> => {
-      return await fsService.moveFile(sourcePath, targetDirPath, resolution, slotNumber)
+      const res = await fsService.moveFile(sourcePath, targetDirPath, resolution, slotNumber)
+      if (res.success && !res.skipped && res.destinationPath) {
+        tagDbService.handleFilePathChanged(sourcePath, res.destinationPath)
+      }
+      return res
     }
   )
 
@@ -102,7 +122,11 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     'fs:undoAction',
     async (): Promise<FileOperationResult & { undoneAction?: UndoAction }> => {
-      return await fsService.undoLatestAction()
+      const res = await fsService.undoLatestAction()
+      if (res.success && res.undoneAction?.type === 'move' && res.sourcePath && res.destinationPath) {
+        tagDbService.handleFilePathChanged(res.sourcePath, res.destinationPath)
+      }
+      return res
     }
   )
 
@@ -113,7 +137,11 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     'fs:redoAction',
     async (): Promise<FileOperationResult & { redoneAction?: UndoAction }> => {
-      return await fsService.redoLatestAction()
+      const res = await fsService.redoLatestAction()
+      if (res.success && res.redoneAction?.type === 'move' && res.sourcePath && res.destinationPath) {
+        tagDbService.handleFilePathChanged(res.sourcePath, res.destinationPath)
+      }
+      return res
     }
   )
 
@@ -139,7 +167,7 @@ export function registerIpcHandlers(): void {
             return thumb.toDataURL()
           }
         }
-      } catch (err) {
+      } catch {
         // Fallback silently if format has no OS shell thumbnail
       }
       return null
@@ -201,7 +229,192 @@ export function registerIpcHandlers(): void {
     shell.showItemInFolder(filePath)
   })
 
+  ipcMain.handle('shell:openFileLocation', async (_event, filePath: string): Promise<void> => {
+    const normalized = path.normalize(filePath)
+    if (process.platform === 'win32') {
+      try {
+        const child = spawn('explorer.exe', ['/n', `/select,${normalized}`], {
+          detached: true,
+          stdio: 'ignore'
+        })
+        child.unref()
+        return
+      } catch {
+        // Fallback to shell.showItemInFolder
+      }
+    }
+    shell.showItemInFolder(normalized)
+  })
+
   ipcMain.handle('shell:openPath', async (_event, filePath: string): Promise<string> => {
     return await shell.openPath(filePath)
+  })
+
+  // --- v2 Tag Database, Workspaces, Bookmarks & Temporary Trash ---
+  ipcMain.handle('db:getState', async (): Promise<TagDatabaseState> => {
+    return tagDbService.getState()
+  })
+
+  ipcMain.handle(
+    'workspace:create',
+    async (_event, name: string, folders: string[]): Promise<Workspace> => {
+      return tagDbService.createWorkspace(name, folders)
+    }
+  )
+
+  ipcMain.handle(
+    'workspace:update',
+    async (
+      _event,
+      id: string,
+      patch: { name?: string; folders?: string[] }
+    ): Promise<Workspace | null> => {
+      return tagDbService.updateWorkspace(id, patch)
+    }
+  )
+
+  ipcMain.handle('workspace:delete', async (_event, id: string): Promise<boolean> => {
+    return tagDbService.deleteWorkspace(id)
+  })
+
+  ipcMain.handle('workspace:setActive', async (_event, id: string | null): Promise<boolean> => {
+    return tagDbService.setActiveWorkspace(id)
+  })
+
+  ipcMain.handle('workspace:reindex', async (_event, workspaceId: string): Promise<IndexResult> => {
+    return await tagDbService.reindexWorkspace(workspaceId)
+  })
+
+  ipcMain.handle(
+    'tagType:create',
+    async (_event, name: string, color: string): Promise<TagType> => {
+      return tagDbService.createTagType(name, color)
+    }
+  )
+
+  ipcMain.handle(
+    'tagType:update',
+    async (
+      _event,
+      id: string,
+      patch: { name?: string; color?: string; order?: number }
+    ): Promise<TagType | null> => {
+      return tagDbService.updateTagType(id, patch)
+    }
+  )
+
+  ipcMain.handle('tagType:delete', async (_event, id: string): Promise<boolean> => {
+    return tagDbService.deleteTagType(id)
+  })
+
+  ipcMain.handle(
+    'tag:create',
+    async (_event, name: string, typeId: string, color?: string): Promise<Tag> => {
+      return tagDbService.createTag(name, typeId, color)
+    }
+  )
+
+  ipcMain.handle(
+    'tag:update',
+    async (
+      _event,
+      id: string,
+      patch: { name?: string; typeId?: string; color?: string }
+    ): Promise<Tag | null> => {
+      return tagDbService.updateTag(id, patch)
+    }
+  )
+
+  ipcMain.handle('tag:delete', async (_event, id: string): Promise<boolean> => {
+    return tagDbService.deleteTag(id)
+  })
+
+  ipcMain.handle(
+    'tag:applyToFiles',
+    async (
+      _event,
+      files: FileEntry[],
+      tagId: string,
+      action: 'add' | 'remove' | 'toggle'
+    ): Promise<{ actionPerformed: 'add' | 'remove'; updatedPaths: string[] }> => {
+      return tagDbService.applyTagToFiles(files, tagId, action)
+    }
+  )
+
+  ipcMain.handle(
+    'tag:saveSlots',
+    async (
+      _event,
+      slots: Record<number, string | null>
+    ): Promise<Record<number, string | null>> => {
+      return tagDbService.saveTagSlots(slots)
+    }
+  )
+
+  ipcMain.handle(
+    'tag:savePreset',
+    async (
+      _event,
+      name: string,
+      slots: Record<number, string | null>
+    ): Promise<TagSlotPreset> => {
+      return tagDbService.saveTagSlotPreset(name, slots)
+    }
+  )
+
+  ipcMain.handle('tag:deletePreset', async (_event, id: string): Promise<boolean> => {
+    return tagDbService.deleteTagSlotPreset(id)
+  })
+
+  ipcMain.handle(
+    'bookmark:add',
+    async (
+      _event,
+      filePath: string,
+      input: { startTime: number; endTime?: number; label?: string }
+    ): Promise<VideoBookmark> => {
+      return tagDbService.addBookmark(filePath, input)
+    }
+  )
+
+  ipcMain.handle(
+    'bookmark:update',
+    async (
+      _event,
+      filePath: string,
+      bookmarkId: string,
+      patch: { startTime?: number; endTime?: number | null; label?: string }
+    ): Promise<VideoBookmark | null> => {
+      return tagDbService.updateBookmark(filePath, bookmarkId, patch)
+    }
+  )
+
+  ipcMain.handle(
+    'bookmark:delete',
+    async (_event, filePath: string, bookmarkId: string): Promise<boolean> => {
+      return tagDbService.deleteBookmark(filePath, bookmarkId)
+    }
+  )
+
+  ipcMain.handle(
+    'trash:moveToTemp',
+    async (_event, items: FileEntry[]): Promise<TempTrashItem[]> => {
+      return tagDbService.moveToTempTrash(items)
+    }
+  )
+
+  ipcMain.handle(
+    'trash:restore',
+    async (_event, filePaths: string[]): Promise<TempTrashItem[]> => {
+      return tagDbService.restoreFromTempTrash(filePaths)
+    }
+  )
+
+  ipcMain.handle('trash:restoreAll', async (): Promise<TempTrashItem[]> => {
+    return tagDbService.restoreAllTempTrash()
+  })
+
+  ipcMain.handle('trash:empty', async (): Promise<EmptyTrashResult> => {
+    return await tagDbService.emptyTempTrash()
   })
 }

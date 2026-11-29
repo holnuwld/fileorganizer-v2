@@ -1,10 +1,19 @@
 import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { Settings, TargetFolderSlot, UndoAction, PresetConfig } from '../preload/types'
+import {
+  Settings,
+  TargetFolderSlot,
+  UndoAction,
+  PresetConfig,
+  WindowBounds
+} from '../preload/types'
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
+  appMode: 'tag',
+  playFromBookmark: false,
+  tagFilterLogic: 'type-and-within-or',
   autoPlayVideo: true,
   videoMuted: false,
   videoVolume: 0.8,
@@ -55,7 +64,12 @@ export const DEFAULT_SETTINGS: Settings = {
     redo: 'Ctrl+Y',
     rename: 'F2',
     refresh: 'F5',
-    assignNextSlot: 'Ctrl+ArrowUp'
+    assignNextSlot: 'Ctrl+ArrowUp',
+    bookmark: 'B',
+    bookmarkRange: 'Shift+B',
+    deleteToTrash: 'Delete',
+    reindex: 'Ctrl+Shift+R',
+    toggleMode: 'Ctrl+M'
   }
 }
 
@@ -65,6 +79,7 @@ export interface AppConfig {
   undoHistory: UndoAction[]
   redoHistory: UndoAction[]
   presets: PresetConfig[]
+  windowBounds?: WindowBounds
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -126,7 +141,11 @@ export class ConfigStore {
             : this.normalizeSlots(parsed.targetSlots),
           undoHistory: Array.isArray(parsed.undoHistory) ? parsed.undoHistory.slice(0, 50) : [],
           redoHistory: Array.isArray(parsed.redoHistory) ? parsed.redoHistory.slice(0, 50) : [],
-          presets: Array.isArray(parsed.presets) ? parsed.presets : []
+          presets: Array.isArray(parsed.presets) ? parsed.presets : [],
+          windowBounds:
+            parsed.windowBounds && typeof parsed.windowBounds.width === 'number'
+              ? parsed.windowBounds
+              : undefined
         }
         return this.cache
       }
@@ -277,6 +296,18 @@ export class ConfigStore {
       redoHistory: rest
     })
     return first
+  }
+
+  public getWindowBounds(): WindowBounds | undefined {
+    return this.loadConfig().windowBounds
+  }
+
+  public saveWindowBounds(bounds: WindowBounds): void {
+    const current = this.loadConfig()
+    this.saveConfig({
+      ...current,
+      windowBounds: bounds
+    })
   }
 
   public clearRedoHistory(): void {

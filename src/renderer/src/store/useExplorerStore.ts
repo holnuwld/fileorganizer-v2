@@ -2,9 +2,46 @@ import { create } from 'zustand'
 import { FileEntry, TargetFolderSlot, ExplorerTab, ConflictResolution, PresetConfig } from '../types'
 import { useUndoStore } from './useUndoStore'
 import { useSettingsStore } from './useSettingsStore'
+import { normalizePathKey } from '../utils/pathKey'
 
 export type SortColumn = 'name' | 'size' | 'mtime' | 'type'
 export type SortDirection = 'asc' | 'desc'
+export type ViewSource = 'folder' | 'tags' | 'trash'
+
+let getTrashedKeysHook: () => Set<string> = () => new Set()
+let onFolderNavigationHook: () => void = () => {}
+let onRefreshVirtualViewHook: () => Promise<void> | void = () => {}
+
+export function registerExplorerTagHooks(hooks: {
+  getTrashedKeys: () => Set<string>
+  onFolderNavigation: () => void
+  onRefreshVirtualView?: () => Promise<void> | void
+}): void {
+  getTrashedKeysHook = hooks.getTrashedKeys
+  onFolderNavigationHook = hooks.onFolderNavigation
+  if (hooks.onRefreshVirtualView) {
+    onRefreshVirtualViewHook = hooks.onRefreshVirtualView
+  }
+}
+
+function sortFileEntries(
+  entries: FileEntry[],
+  column: SortColumn,
+  direction: SortDirection
+): FileEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.isDirectory && !b.isDirectory) return -1
+    if (!a.isDirectory && b.isDirectory) return 1
+
+    let comp = 0
+    if (column === 'name') comp = a.name.localeCompare(b.name, undefined, { numeric: true })
+    else if (column === 'size') comp = a.size - b.size
+    else if (column === 'mtime') comp = a.mtime - b.mtime
+    else if (column === 'type') comp = a.type.localeCompare(b.type)
+
+    return direction === 'asc' ? comp : -comp
+  })
+}
 
 export interface PendingConflict {
   file: FileEntry
@@ -19,6 +56,7 @@ interface ExplorerState {
   activeTabId: string
 
   // Current folder files
+  viewSource: ViewSource
   files: FileEntry[]
   selectedFileIndex: number
   selectedFile: FileEntry | null
@@ -62,6 +100,14 @@ interface ExplorerState {
 
   // Methods - Files & Multi-selection
   loadDirectory: (dirPath: string) => Promise<void>
+  setVirtualFileList: (
+    files: FileEntry[],
+    source: 'tags' | 'trash',
+    preserveSelectionPath?: string
+  ) => void
+  exitVirtualViewAndReloadFolder: () => Promise<void>
+  removeFilesFromCurrentView: (pathsToRemove: Set<string>) => void
+  clearActivePreviewIfTrashed: (trashedKeys: Set<string>) => void
   selectFile: (index: number, options?: { toggle?: boolean; range?: boolean }) => void
   selectFileByName: (name: string) => void
   selectAll: () => void
@@ -140,6 +186,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
   tabs: initialTabs,
   activeTabId: 'tab-1',
 
+  viewSource: 'folder',
   files: [],
   selectedFileIndex: -1,
   selectedFile: null,
@@ -247,11 +294,13 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
   setActiveTab: (tabId: string) => {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab) return
+    onFolderNavigationHook()
     set({ activeTabId: tabId })
     get().loadDirectory(tab.path)
   },
 
   setTabPath: async (tabId: string, newPath: string) => {
+    onFolderNavigationHook()
     set((state) => ({
       tabs: state.tabs.map((t) => {
         if (t.id !== tabId) return t
@@ -305,9 +354,14 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
   },
 
   refreshCurrentTab: async () => {
-    const activeTab = get().tabs.find((t) => t.id === get().activeTabId)
+    const { viewSource, tabs, activeTabId, loadDirectory } = get()
+    if (viewSource !== 'folder') {
+      await onRefreshVirtualViewHook()
+      return
+    }
+    const activeTab = tabs.find((t) => t.id === activeTabId)
     if (activeTab) {
-      await get().loadDirectory(activeTab.path)
+      await loadDirectory(activeTab.path)
     }
   },
 
@@ -331,19 +385,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     const newDirection =
       direction ?? (sortColumn === column && sortDirection === 'asc' ? 'desc' : 'asc')
 
-    const sortedFiles = [...files].sort((a, b) => {
-      // Folders always first
-      if (a.isDirectory && !b.isDirectory) return -1
-      if (!a.isDirectory && b.isDirectory) return 1
-
-      let comp = 0
-      if (column === 'name') comp = a.name.localeCompare(b.name, undefined, { numeric: true })
-      else if (column === 'size') comp = a.size - b.size
-      else if (column === 'mtime') comp = a.mtime - b.mtime
-      else if (column === 'type') comp = a.type.localeCompare(b.type)
-
-      return newDirection === 'asc' ? comp : -comp
-    })
+    const sortedFiles = sortFileEntries(files, column, newDirection)
 
     const selectedFile = get().selectedFile
     const newSelectedIndex = selectedFile
@@ -354,7 +396,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
       sortColumn: column,
       sortDirection: newDirection,
       files: sortedFiles,
-      selectedFileIndex: newSelectedIndex >= 0 ? newSelectedIndex : 0,
+      selectedFileIndex: newSelectedIndex >= 0 ? newSelectedIndex : sortedFiles.length > 0 ? 0 : -1,
       selectedFile: newSelectedIndex >= 0 ? sortedFiles[newSelectedIndex] : sortedFiles[0] || null
     })
   },
@@ -366,7 +408,7 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
 
   // --- Directory & File Listing ---
   loadDirectory: async (dirPath: string) => {
-    set({ isLoadingFiles: true })
+    set({ isLoadingFiles: true, viewSource: 'folder' })
     try {
       let entries: FileEntry[] = []
       if (typeof window !== 'undefined' && window.electronAPI?.readDirectory) {
@@ -404,24 +446,20 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
         ]
       }
 
+      const trashedKeys = getTrashedKeysHook()
+      const visibleEntries =
+        trashedKeys.size > 0
+          ? entries.filter((e) => !trashedKeys.has(normalizePathKey(e.path)))
+          : entries
+
       // Sort files based on current sort settings
       const { sortColumn, sortDirection } = get()
-      const sorted = [...entries].sort((a, b) => {
-        if (a.isDirectory && !b.isDirectory) return -1
-        if (!a.isDirectory && b.isDirectory) return 1
-
-        let comp = 0
-        if (sortColumn === 'name') comp = a.name.localeCompare(b.name, undefined, { numeric: true })
-        else if (sortColumn === 'size') comp = a.size - b.size
-        else if (sortColumn === 'mtime') comp = a.mtime - b.mtime
-        else if (sortColumn === 'type') comp = a.type.localeCompare(b.type)
-
-        return sortDirection === 'asc' ? comp : -comp
-      })
+      const sorted = sortFileEntries(visibleEntries, sortColumn, sortDirection)
 
       const newIndex = sorted.length > 0 ? 0 : -1
       const firstItem = newIndex >= 0 ? sorted[newIndex] : null
       set({
+        viewSource: 'folder',
         files: sorted,
         selectedFileIndex: newIndex,
         selectedFile: firstItem,
@@ -431,11 +469,79 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     } catch (err) {
       console.error('Failed to load directory:', err)
       set({
+        viewSource: 'folder',
         files: [],
         selectedFileIndex: -1,
         selectedFile: null,
         selectedFilePaths: new Set(),
         isLoadingFiles: false
+      })
+    }
+  },
+
+  setVirtualFileList: (
+    entries: FileEntry[],
+    source: 'tags' | 'trash',
+    preserveSelectionPath?: string
+  ) => {
+    const { sortColumn, sortDirection, selectedFile } = get()
+    const sorted = sortFileEntries(entries, sortColumn, sortDirection)
+    const targetPath = preserveSelectionPath ?? selectedFile?.path
+
+    let nextIndex = sorted.length > 0 ? 0 : -1
+    if (targetPath && sorted.length > 0) {
+      const foundIdx = sorted.findIndex(
+        (f) => normalizePathKey(f.path) === normalizePathKey(targetPath)
+      )
+      if (foundIdx >= 0) nextIndex = foundIdx
+    }
+
+    const nextFile = nextIndex >= 0 ? sorted[nextIndex] : null
+    set({
+      viewSource: source,
+      files: sorted,
+      selectedFileIndex: nextIndex,
+      selectedFile: nextFile,
+      selectedFilePaths: nextFile ? new Set([nextFile.path]) : new Set(),
+      isLoadingFiles: false
+    })
+  },
+
+  exitVirtualViewAndReloadFolder: async () => {
+    onFolderNavigationHook()
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId)
+    if (activeTab) {
+      await get().loadDirectory(activeTab.path)
+    } else {
+      set({ viewSource: 'folder' })
+    }
+  },
+
+  removeFilesFromCurrentView: (pathsToRemove: Set<string>) => {
+    const { files, selectedFileIndex } = get()
+    const removeKeys = new Set(Array.from(pathsToRemove).map((p) => normalizePathKey(p)))
+    const remaining = files.filter((f) => !removeKeys.has(normalizePathKey(f.path)))
+    const nextIndex = remaining.length > 0 ? Math.min(selectedFileIndex, remaining.length - 1) : -1
+    const nextFile = nextIndex >= 0 ? remaining[nextIndex] : null
+
+    set({
+      files: remaining,
+      selectedFileIndex: nextIndex,
+      selectedFile: nextFile,
+      selectedFilePaths: nextFile ? new Set([nextFile.path]) : new Set()
+    })
+  },
+
+  clearActivePreviewIfTrashed: (trashedKeys: Set<string>) => {
+    const { selectedFile, selectedFilePaths } = get()
+    if (selectedFile && trashedKeys.has(normalizePathKey(selectedFile.path))) {
+      const nextPaths = new Set(
+        Array.from(selectedFilePaths).filter((p) => !trashedKeys.has(normalizePathKey(p)))
+      )
+      set({
+        selectedFile: null,
+        selectedFileIndex: -1,
+        selectedFilePaths: nextPaths
       })
     }
   },

@@ -1,8 +1,11 @@
 import { create } from 'zustand'
-import { Settings } from '../types'
+import { Settings, AppMode, TagFilterLogic } from '../types'
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
+  appMode: 'tag',
+  playFromBookmark: false,
+  tagFilterLogic: 'type-and-within-or',
   autoPlayVideo: true,
   videoMuted: false,
   videoVolume: 0.8,
@@ -53,7 +56,12 @@ export const DEFAULT_SETTINGS: Settings = {
     redo: 'Ctrl+Y',
     rename: 'F2',
     refresh: 'F5',
-    assignNextSlot: 'Ctrl+ArrowUp'
+    assignNextSlot: 'Ctrl+ArrowUp',
+    bookmark: 'B',
+    bookmarkRange: 'Shift+B',
+    deleteToTrash: 'Delete',
+    reindex: 'Ctrl+Shift+R',
+    toggleMode: 'Ctrl+M'
   }
 }
 
@@ -68,6 +76,10 @@ interface SettingsState {
   setTheme: (theme: 'dark' | 'light') => Promise<void>
   setVideoVolume: (volume: number) => Promise<void>
   toggleMute: () => Promise<void>
+  setAppMode: (mode: AppMode) => Promise<void>
+  toggleAppMode: () => Promise<void>
+  setPlayFromBookmark: (enabled: boolean) => Promise<void>
+  setTagFilterLogic: (logic: TagFilterLogic) => Promise<void>
 }
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
@@ -170,5 +182,22 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     } catch (e) {
       console.error('Failed to persist mute change:', e)
     }
+  },
+
+  setAppMode: async (mode: AppMode) => {
+    await get().updateSettings({ appMode: mode })
+  },
+
+  toggleAppMode: async () => {
+    const next: AppMode = get().settings.appMode === 'tag' ? 'move' : 'tag'
+    await get().updateSettings({ appMode: next })
+  },
+
+  setPlayFromBookmark: async (enabled: boolean) => {
+    await get().updateSettings({ playFromBookmark: enabled })
+  },
+
+  setTagFilterLogic: async (logic: TagFilterLogic) => {
+    await get().updateSettings({ tagFilterLogic: logic })
   }
 }))
