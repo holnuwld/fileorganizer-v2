@@ -21,7 +21,8 @@ import {
   EmptyTrashResult,
   CustomThumbnailEntry,
   FolderLoadProgress,
-  VideoProbeInfo
+  VideoProbeInfo,
+  TransferProgress
 } from './types'
 
 export type CustomElectronAPI = {
@@ -167,6 +168,17 @@ export type CustomElectronAPI = {
   onDbRelinked: (
     cb: (payload: { relinkedCount: number; updatedPaths: string[]; silent?: boolean }) => void
   ) => () => void
+
+  // Background Chunked File Transfers
+  startTransfer: (request: {
+    action: 'copy' | 'move'
+    sourcePaths: string[]
+    targetDir: string
+    resolution?: ConflictResolution
+  }) => Promise<TransferProgress>
+  cancelTransfer: (jobId?: string) => Promise<boolean>
+  getActiveTransfer: () => Promise<TransferProgress | null>
+  onTransferProgress: (cb: (progress: TransferProgress) => void) => () => void
 
   // Media helper
   getMediaUrl: (filePath: string) => string
@@ -373,6 +385,27 @@ export const customApi: CustomElectronAPI = {
     ipcRenderer.on('db:relinked', listener)
     return () => {
       ipcRenderer.removeListener('db:relinked', listener)
+    }
+  },
+
+  // Background Chunked File Transfers
+  startTransfer: (request: {
+    action: 'copy' | 'move'
+    sourcePaths: string[]
+    targetDir: string
+    resolution?: ConflictResolution
+  }): Promise<TransferProgress> => ipcRenderer.invoke('transfer:start', request),
+  cancelTransfer: (jobId?: string): Promise<boolean> =>
+    ipcRenderer.invoke('transfer:cancel', jobId),
+  getActiveTransfer: (): Promise<TransferProgress | null> =>
+    ipcRenderer.invoke('transfer:getActive'),
+  onTransferProgress: (cb: (progress: TransferProgress) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: TransferProgress) => {
+      cb(progress)
+    }
+    ipcRenderer.on('transfer:progress', listener)
+    return () => {
+      ipcRenderer.removeListener('transfer:progress', listener)
     }
   },
 

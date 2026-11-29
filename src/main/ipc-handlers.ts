@@ -6,6 +6,7 @@ import { fsService } from './fs-service'
 import { storeService } from './store'
 import { tagDbService } from './tag-db'
 import { videoPipelineService } from './video-pipeline'
+import { transferManager } from './transfer-manager'
 import {
   ConflictResolution,
   FileEntry,
@@ -25,7 +26,8 @@ import {
   TempTrashItem,
   EmptyTrashResult,
   CustomThumbnailEntry,
-  VideoProbeInfo
+  VideoProbeInfo,
+  TransferProgress
 } from '../preload/types'
 
 const MAX_THUMBNAIL_CONCURRENCY = 2
@@ -80,6 +82,38 @@ export function registerIpcHandlers(): void {
         (typeof sender.isDestroyed !== 'function' || !sender.isDestroyed())
     )
 
+  let reconcileInFlight = false
+  let pendingReconcileJob: { sender: Electron.WebContents; entries: FileEntry[] } | null = null
+
+  const triggerBackgroundRelink = (sender: Electron.WebContents, entries: FileEntry[]): void => {
+    pendingReconcileJob = { sender, entries }
+    if (reconcileInFlight) return
+
+    const pump = async () => {
+      reconcileInFlight = true
+      try {
+        while (pendingReconcileJob) {
+          const job = pendingReconcileJob
+          pendingReconcileJob = null
+          try {
+            const relink = await tagDbService.reconcileFilesByFingerprint(job.entries)
+            if (relink.relinkedCount > 0 && canSendTo(job.sender)) {
+              job.sender.send('db:relinked', relink)
+            }
+          } catch (err) {
+            console.warn('[ipc] Background fingerprint relink check failed:', err)
+          }
+        }
+      } finally {
+        reconcileInFlight = false
+      }
+    }
+
+    setImmediate(() => {
+      void pump()
+    })
+  }
+
   const loadFolderWithProgressAndRelink = async (
     sender: Electron.WebContents,
     dirPath: string,
@@ -96,14 +130,8 @@ export function registerIpcHandlers(): void {
         }
       }
     )
-    try {
-      const relink = await tagDbService.reconcileFilesByFingerprint(entries)
-      if (relink.relinkedCount > 0 && canSendTo(sender)) {
-        sender.send('db:relinked', relink)
-      }
-    } catch (err) {
-      console.warn('[ipc] Fingerprint relink check failed:', err)
-    }
+    // Run fingerprint reconciliation asynchronously after returning directory entries
+    triggerBackgroundRelink(sender, entries)
     return entries
   }
 
@@ -598,5 +626,41 @@ export function registerIpcHandlers(): void {
   // --- Hybrid Video Pipeline ---
   ipcMain.handle('video:probe', async (_event, filePath: string): Promise<VideoProbeInfo> => {
     return await videoPipelineService.probeVideo(filePath)
+  })
+
+  // --- Background Chunked File Transfer Manager ---
+  ipcMain.handle(
+    'transfer:start',
+    async (
+      event,
+      request: {
+        action: 'copy' | 'move'
+        sourcePaths: string[]
+        targetDir: string
+        resolution?: ConflictResolution
+      }
+    ): Promise<TransferProgress> => {
+      const res = await transferManager.startTransfer(request, (progress) => {
+        if (canSendTo(event.sender)) {
+          event.sender.send('transfer:progress', progress)
+        }
+      })
+      if (res.movedPairs && res.movedPairs.length > 0 && canSendTo(event.sender)) {
+        event.sender.send('db:relinked', {
+          relinkedCount: 0,
+          updatedPaths: res.movedPairs.map((p) => p.destinationPath),
+          silent: true
+        })
+      }
+      return res
+    }
+  )
+
+  ipcMain.handle('transfer:cancel', async (_event, jobId?: string): Promise<boolean> => {
+    return transferManager.cancelTransfer(jobId)
+  })
+
+  ipcMain.handle('transfer:getActive', async (): Promise<TransferProgress | null> => {
+    return transferManager.getActiveTransfer()
   })
 }

@@ -285,6 +285,26 @@ export type VideoProbeInfo = {
   streamUrl?: string
 }
 
+export type TransferStatus = 'running' | 'completed' | 'cancelled' | 'error'
+
+export type TransferProgress = {
+  id: string
+  action: 'copy' | 'move'
+  status: TransferStatus
+  targetDir: string
+  currentFileName: string
+  completedFiles: number
+  totalFiles: number
+  copiedBytes: number
+  totalBytes: number
+  percent: number
+  bytesPerSec: number
+  etaSeconds: number | null
+  error?: string
+  movedPairs?: { sourcePath: string; destinationPath: string }[]
+  copiedPairs?: { sourcePath: string; destinationPath: string }[]
+}
+
 export type ExplorerTab = {
   id: string
   path: string

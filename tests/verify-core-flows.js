@@ -1148,7 +1148,13 @@ async function runAllTests() {
       emittedIpcEvents.some((ev) => ev.ch === 'fs:loadProgress' && ev.payload.percent === 100),
       'fs:loadProgress must report 100%'
     )
-    const relinkEvent = emittedIpcEvents.find((ev) => ev.ch === 'db:relinked')
+    // Fingerprint reconciliation runs asynchronously in background after readDirectory returns
+    let relinkEvent = null
+    for (let w = 0; w < 60; w++) {
+      relinkEvent = emittedIpcEvents.find((ev) => ev.ch === 'db:relinked')
+      if (relinkEvent) break
+      await new Promise((r) => setTimeout(r, 20))
+    }
     assert.ok(relinkEvent && relinkEvent.payload.relinkedCount === 1, 'Expected 1 relinked file')
 
     const post = tagDbService.getState()
@@ -1904,6 +1910,148 @@ app.whenReady().then(async () => {
     const afterClear = tagDbService.getState().bookmarks[normalizePathKey(multiBmFile)]
     assert.deepStrictEqual(afterClear.find((b) => b.id === bm1.id).tagIds || [], [])
     assert.deepStrictEqual(afterClear.find((b) => b.id === bm2.id).tagIds || [], [bmTagB.id])
+  })
+
+  await test('5.25 Background worker TransferManager copy/move emits progress, preserves folders & batch-updates TagDB', async () => {
+    const xferRoot = path.join(TEST_ROOT, 'xfer-test')
+    const xferSrcDir = path.join(xferRoot, 'src-folder')
+    const xferDestDir = path.join(xferRoot, 'dest-folder')
+    fs.mkdirSync(xferSrcDir, { recursive: true })
+    fs.mkdirSync(xferDestDir, { recursive: true })
+
+    // Create a nested directory + 3MB binary file + tagged clip
+    const nestedDir = path.join(xferSrcDir, 'album')
+    fs.mkdirSync(nestedDir, { recursive: true })
+    const bigSrc = path.join(nestedDir, 'chunked-video.mp4')
+    const bigBuf = Buffer.alloc(3 * 1024 * 1024, 0x5a)
+    bigBuf.write('CHUNK-HEADER', 0)
+    bigBuf.write('CHUNK-TAIL', bigBuf.length - 16)
+    fs.writeFileSync(bigSrc, bigBuf)
+
+    const taggedFile = path.join(xferSrcDir, 'tagged-move.mp4')
+    createDummyFile(taggedFile, 'tagged-move-content')
+    const xType = tagDbService.createTagType('XferType', '#3b82f6', 'file')
+    const xTag = tagDbService.createTag('XferKeep', xType.id, undefined, 'file')
+    tagDbService.applyTagToFiles(
+      [
+        {
+          name: 'tagged-move.mp4',
+          path: taggedFile,
+          isDirectory: false,
+          size: 19,
+          mtime: Date.now(),
+          extension: 'mp4',
+          type: 'video'
+        }
+      ],
+      xTag.id,
+      'add'
+    )
+
+    emittedIpcEvents.length = 0
+    const copyRes = await ipcRendererMock.invoke('transfer:start', {
+      action: 'copy',
+      sourcePaths: [nestedDir],
+      targetDir: xferDestDir,
+      resolution: 'rename'
+    })
+    assert.strictEqual(copyRes.status, 'completed')
+    assert.strictEqual(copyRes.percent, 100)
+    assert.strictEqual(copyRes.copiedBytes, bigBuf.length)
+
+    const progressEvents = emittedIpcEvents.filter((ev) => ev.ch === 'transfer:progress')
+    assert.ok(progressEvents.length >= 2, 'Expected multiple transfer:progress updates')
+
+    const copiedBig = path.join(xferDestDir, 'album', 'chunked-video.mp4')
+    assert.ok(fs.existsSync(copiedBig), 'Copied nested directory file missing')
+    assert.strictEqual(fs.statSync(copiedBig).size, bigBuf.length)
+    assert.ok(fs.existsSync(bigSrc), 'Copy must preserve original source file')
+
+    // Now move the tagged file via transfer:start and verify TagDB batch migration
+    const moveRes = await ipcRendererMock.invoke('transfer:start', {
+      action: 'move',
+      sourcePaths: [taggedFile],
+      targetDir: xferDestDir,
+      resolution: 'rename'
+    })
+    assert.strictEqual(moveRes.status, 'completed')
+    assert.ok(!fs.existsSync(taggedFile), 'Moved source file should be removed')
+    const movedTarget = path.join(xferDestDir, 'tagged-move.mp4')
+    assert.ok(fs.existsSync(movedTarget), 'Moved file missing at destination')
+    assert.strictEqual(tagDbService.getState().fileTags[normalizePathKey(taggedFile)], undefined)
+    assert.deepStrictEqual(tagDbService.getState().fileTags[normalizePathKey(movedTarget)], [xTag.id])
+  })
+
+  await test('5.26 Background worker TransferManager cancel cleans partial file & preserves source', async () => {
+    const cancelRoot = path.join(TEST_ROOT, 'xfer-cancel')
+    const cancelSrc = path.join(cancelRoot, 'src')
+    const cancelDst = path.join(cancelRoot, 'dst')
+    fs.mkdirSync(cancelSrc, { recursive: true })
+    fs.mkdirSync(cancelDst, { recursive: true })
+
+    // Create 6 files (~4MB each = 24MB) so cancellation reliably catches worker mid-flight
+    const filesToMove = []
+    const fourMb = Buffer.alloc(4 * 1024 * 1024, 0x33)
+    for (let i = 1; i <= 6; i++) {
+      const p = path.join(cancelSrc, `large-${i}.mp4`)
+      fs.writeFileSync(p, fourMb)
+      filesToMove.push(p)
+    }
+
+    let triggeredCancel = false
+    const onProg = (p) => {
+      if (!triggeredCancel && p.status === 'running' && p.copiedBytes > 0) {
+        triggeredCancel = true
+        ipcRendererMock.invoke('transfer:cancel', p.id).catch(() => {})
+      }
+    }
+    const { transferManager } = require('../src/main/transfer-manager')
+    transferManager.on('progress', onProg)
+    let cancelRes
+    try {
+      cancelRes = await ipcRendererMock.invoke('transfer:start', {
+        action: 'move',
+        sourcePaths: filesToMove,
+        targetDir: cancelDst,
+        resolution: 'rename'
+      })
+    } finally {
+      transferManager.off('progress', onProg)
+    }
+
+    assert.strictEqual(cancelRes.status, 'cancelled')
+    // Remaining source files must remain intact on disk
+    const lastSrc = filesToMove[filesToMove.length - 1]
+    assert.ok(fs.existsSync(lastSrc), 'Original source file must remain untouched on cancel')
+    // No truncated incomplete destination file may exist
+    const dstEntries = fs.readdirSync(cancelDst)
+    for (const name of dstEntries) {
+      const st = fs.statSync(path.join(cancelDst, name))
+      assert.strictEqual(
+        st.size,
+        fourMb.length,
+        `Partial incomplete file left behind on cancel: ${name} (${st.size} bytes)`
+      )
+    }
+  })
+
+  await test('5.27 Regression guards: MediaPreview unconditional crossOrigin=anonymous & async reconcileFilesByFingerprint', async () => {
+    const mediaPreviewSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'MediaPreview.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      mediaPreviewSrc.includes('crossOrigin="anonymous"'),
+      'MediaPreview <video> must unconditionally include crossOrigin="anonymous" so Canvas thumbnail capture works for HW videos'
+    )
+    assert.ok(
+      !mediaPreviewSrc.includes("useShaderCanvas || activeDecodeMode === 'sw-ffmpeg' ? 'anonymous' : undefined"),
+      'Legacy conditional crossOrigin restriction must not exist'
+    )
+
+    // Verify tagDbService.reconcileFilesByFingerprint resolves cleanly without throwing on async paths
+    const relinkRes = await tagDbService.reconcileFilesByFingerprint([])
+    assert.strictEqual(typeof relinkRes.relinkedCount, 'number')
   })
 
   // Cleanup test artifacts

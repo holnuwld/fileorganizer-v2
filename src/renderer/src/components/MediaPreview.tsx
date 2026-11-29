@@ -982,9 +982,7 @@ export const MediaPreview: React.FC = () => {
                 <video
                   ref={videoRef}
                   src={activeVideoSrc}
-                  crossOrigin={
-                    useShaderCanvas || activeDecodeMode === 'sw-ffmpeg' ? 'anonymous' : undefined
-                  }
+                  crossOrigin="anonymous"
                   onError={() => {
                     const mediaErr = videoRef.current?.error
                     console.warn('[MediaPreview] Video element error:', {

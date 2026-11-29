@@ -9,6 +9,7 @@ import {
 } from '../types'
 import { useUndoStore } from './useUndoStore'
 import { useSettingsStore } from './useSettingsStore'
+import { useTransferStore } from './useTransferStore'
 import { normalizePathKey } from '../utils/pathKey'
 
 export type SortColumn = 'name' | 'size' | 'mtime' | 'type'
@@ -34,16 +35,22 @@ function deduplicateByPath(items: FileEntry[]): FileEntry[] {
 let getTrashedKeysHook: () => Set<string> = () => new Set()
 let onFolderNavigationHook: () => void = () => {}
 let onRefreshVirtualViewHook: () => Promise<void> | void = () => {}
+let onToastHook: (msg: string) => void = () => {}
+let currentLoadSeq = 0
 
 export function registerExplorerTagHooks(hooks: {
   getTrashedKeys: () => Set<string>
   onFolderNavigation: () => void
   onRefreshVirtualView?: () => Promise<void> | void
+  onToast?: (msg: string) => void
 }): void {
   getTrashedKeysHook = hooks.getTrashedKeys
   onFolderNavigationHook = hooks.onFolderNavigation
   if (hooks.onRefreshVirtualView) {
     onRefreshVirtualViewHook = hooks.onRefreshVirtualView
+  }
+  if (hooks.onToast) {
+    onToastHook = hooks.onToast
   }
 }
 
@@ -98,6 +105,7 @@ interface ExplorerState {
   // Clipboard
   clipboard: { files: FileEntry[]; op: 'copy' | 'cut' } | null
   copyToClipboard: (isCut?: boolean) => void
+  clearClipboard: () => void
   pasteFromClipboard: () => Promise<void>
 
   // Target slots 1-18
@@ -124,13 +132,14 @@ interface ExplorerState {
   navigateUp: () => Promise<void>
   openSelectedFolder: () => Promise<void>
   refreshCurrentTab: () => Promise<void>
+  refreshCurrentTabSilent: () => Promise<void>
   setTabViewMode: (mode: 'details' | 'grid') => void
   setThumbnailSize: (size: number) => void
   setSort: (column: SortColumn, direction?: SortDirection) => void
   toggleSortDirection: () => void
 
   // Methods - Files & Multi-selection
-  loadDirectory: (dirPath: string) => Promise<void>
+  loadDirectory: (dirPath: string, options?: { silent?: boolean }) => Promise<void>
   setVirtualFileList: (
     files: FileEntry[],
     source: 'tags' | 'bookmarks' | 'trash',
@@ -435,6 +444,18 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     }
   },
 
+  refreshCurrentTabSilent: async () => {
+    const { viewSource, tabs, activeTabId, loadDirectory } = get()
+    if (viewSource !== 'folder') {
+      await onRefreshVirtualViewHook()
+      return
+    }
+    const activeTab = tabs.find((t) => t.id === activeTabId)
+    if (activeTab) {
+      await loadDirectory(activeTab.path, { silent: true })
+    }
+  },
+
   setTabViewMode: (mode: 'details' | 'grid') => {
     set((state) => ({
       tabs: state.tabs.map((t) => (t.id === state.activeTabId ? { ...t, viewMode: mode } : t))
@@ -477,12 +498,17 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
   },
 
   // --- Directory & File Listing ---
-  loadDirectory: async (dirPath: string) => {
-    set({
-      isLoadingFiles: true,
-      loadProgress: { folderPath: dirPath, loaded: 0, total: 0, percent: 0 },
-      viewSource: 'folder'
-    })
+  loadDirectory: async (dirPath: string, options?: { silent?: boolean }) => {
+    const seq = ++currentLoadSeq
+    const silent = Boolean(options?.silent)
+
+    if (!silent) {
+      set({
+        isLoadingFiles: true,
+        loadProgress: { folderPath: dirPath, loaded: 0, total: 0, percent: 0 },
+        viewSource: 'folder'
+      })
+    }
     try {
       let entries: FileEntry[] = []
       if (typeof window !== 'undefined' && window.electronAPI?.readDirectory) {
@@ -520,6 +546,9 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
         ]
       }
 
+      if (seq !== currentLoadSeq) return
+      if (silent && get().viewSource !== 'folder') return
+
       const trashedKeys = getTrashedKeysHook()
       const visibleEntries =
         trashedKeys.size > 0
@@ -527,21 +556,46 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
           : entries
 
       // Sort files based on current sort settings
-      const { sortColumn, sortDirection } = get()
+      const { sortColumn, sortDirection, selectedFile, selectedFilePaths } = get()
       const sorted = sortFileEntries(visibleEntries, sortColumn, sortDirection)
 
-      const newIndex = sorted.length > 0 ? 0 : -1
-      const firstItem = newIndex >= 0 ? sorted[newIndex] : null
-      set({
-        viewSource: 'folder',
-        files: sorted,
-        selectedFileIndex: newIndex,
-        selectedFile: firstItem,
-        selectedFilePaths: firstItem ? new Set([getEntrySelectionKey(firstItem)]) : new Set(),
-        isLoadingFiles: false,
-        loadProgress: null
-      })
+      if (silent) {
+        const preservedIdx = selectedFile
+          ? sorted.findIndex((f) => normalizePathKey(f.path) === normalizePathKey(selectedFile.path))
+          : -1
+        const validSet = new Set(sorted.map((f) => getEntrySelectionKey(f)))
+        const keptSelection = new Set(
+          Array.from(selectedFilePaths).filter((k) => validSet.has(k))
+        )
+        const nextIndex =
+          preservedIdx >= 0 ? preservedIdx : sorted.length > 0 ? 0 : -1
+        const nextFile = nextIndex >= 0 ? sorted[nextIndex] : null
+        if (keptSelection.size === 0 && nextFile) {
+          keptSelection.add(getEntrySelectionKey(nextFile))
+        }
+        set({
+          files: sorted,
+          selectedFileIndex: nextIndex,
+          selectedFile: nextFile,
+          selectedFilePaths: keptSelection,
+          isLoadingFiles: false,
+          loadProgress: null
+        })
+      } else {
+        const newIndex = sorted.length > 0 ? 0 : -1
+        const firstItem = newIndex >= 0 ? sorted[newIndex] : null
+        set({
+          viewSource: 'folder',
+          files: sorted,
+          selectedFileIndex: newIndex,
+          selectedFile: firstItem,
+          selectedFilePaths: firstItem ? new Set([getEntrySelectionKey(firstItem)]) : new Set(),
+          isLoadingFiles: false,
+          loadProgress: null
+        })
+      }
     } catch (err) {
+      if (seq !== currentLoadSeq) return
       console.error('Failed to load directory:', err)
       set({
         viewSource: 'folder',
@@ -745,29 +799,52 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
         op: isCut ? 'cut' : 'copy'
       }
     })
+    onToastHook(
+      `${targetFiles.length}개 항목 ${isCut ? '잘라내기됨' : '복사됨'} (대상 폴더 탭에서 Ctrl+V)`
+    )
+  },
+
+  clearClipboard: () => {
+    set({ clipboard: null })
   },
 
   pasteFromClipboard: async () => {
-    const { clipboard, tabs, activeTabId, refreshCurrentTab } = get()
+    const { clipboard, tabs, activeTabId, viewSource, selectedFile } = get()
     if (!clipboard || clipboard.files.length === 0) return
+    if (viewSource !== 'folder') {
+      onToastHook('폴더 탭으로 이동한 뒤 붙여넣기(Ctrl+V)를 실행해주세요.')
+      return
+    }
     const activeTab = tabs.find((t) => t.id === activeTabId)
     if (!activeTab || !activeTab.path) return
 
     const destDir = activeTab.path
     const isCut = clipboard.op === 'cut'
+    const sourcePaths = clipboard.files.map((f) => f.path)
 
-    for (const file of clipboard.files) {
-      if (isCut) {
-        await window.electronAPI?.moveFile(file.path, destDir, 'rename')
-      } else {
-        await window.electronAPI?.copyFile(file.path, destDir, 'rename')
+    // Release active media preview if cutting a currently playing file or its parent folder
+    if (isCut && selectedFile) {
+      const selKey = normalizePathKey(selectedFile.path)
+      const hitsPreview = clipboard.files.some((f) => {
+        const k = normalizePathKey(f.path)
+        return selKey === k || selKey.startsWith(`${k}\\`) || selKey.startsWith(`${k}/`)
+      })
+      if (hitsPreview) {
+        get().clearActivePreviewIfTrashed(new Set([selKey]))
+        await new Promise((r) => setTimeout(r, 120))
       }
     }
 
     if (isCut) {
       set({ clipboard: null })
     }
-    await refreshCurrentTab()
+
+    await useTransferStore.getState().startTransfer({
+      action: isCut ? 'move' : 'copy',
+      sourcePaths,
+      targetDir: destDir,
+      resolution: 'rename'
+    })
   },
 
   // --- Target Slots ---

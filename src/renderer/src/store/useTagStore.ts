@@ -1477,6 +1477,9 @@ registerExplorerTagHooks({
   onRefreshVirtualView: async () => {
     await useTagStore.getState().loadTagDb()
     useTagStore.getState().syncExplorerWithTagView()
+  },
+  onToast: (msg: string) => {
+    useTagStore.getState().showToast(msg)
   }
 })
 

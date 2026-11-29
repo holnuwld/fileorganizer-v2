@@ -33,6 +33,7 @@ import { useExplorerStore } from './store/useExplorerStore'
 import { useSettingsStore } from './store/useSettingsStore'
 import { useUndoStore } from './store/useUndoStore'
 import { useTagStore } from './store/useTagStore'
+import { useTransferStore } from './store/useTransferStore'
 import { useKeyboardRouter } from './hooks/useKeyboardRouter'
 
 export const App: React.FC = () => {
@@ -120,12 +121,16 @@ export const App: React.FC = () => {
   const isDraggingTagPanel = useRef(false)
   const isDraggingRight = useRef(false)
 
-  // Initialize data on mount
+  // Initialize data & background transfer progress listener on mount
   useEffect(() => {
     loadSettings()
     loadPresets()
     loadHistory()
     loadTagDb()
+    const unsubTransfer = useTransferStore.getState().initListener()
+    return () => {
+      unsubTransfer()
+    }
   }, [loadSettings, loadPresets, loadHistory, loadTagDb])
 
   // Subscribe to folder load progress & automatic fingerprint tag re-linking events

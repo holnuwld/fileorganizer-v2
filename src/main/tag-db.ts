@@ -1644,14 +1644,26 @@ export class TagDbService {
     const missingByFp = new Map<number, MissingTracked[]>()
     const missingLegacy: MissingTracked[] = []
 
+    const pathExistsAsync = (p: string): Promise<boolean> =>
+      fs.promises
+        .access(p)
+        .then(() => true)
+        .catch(() => false)
+
+    let trackedIter = 0
     for (const oldKey of trackedKeys) {
+      trackedIter++
+      if (trackedIter % 40 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+
       const existingFp = nextFingerprints[oldKey] || null
       const meta = existingFp ? nextFingerprintMeta[existingFp] : undefined
       const known = nextKnownFiles[oldKey]
       const indexed = indexedLookup.get(oldKey)
       const candidatePath = known?.path || meta?.lastPath || indexed?.path || oldKey
 
-      if (fs.existsSync(candidatePath)) {
+      if (await pathExistsAsync(candidatePath)) {
         // Backfill size/mtime & fingerprint for tracked files currently on disk
         if (!known || known.size <= 0 || known.mtime <= 0) {
           try {
@@ -1690,7 +1702,7 @@ export class TagDbService {
       }
 
       // Avoid treating duplicates/copies as moves when original metadata path still exists
-      if (meta?.lastPath && fs.existsSync(meta.lastPath)) continue
+      if (meta?.lastPath && (await pathExistsAsync(meta.lastPath))) continue
 
       const size =
         meta && meta.size > 0
@@ -1906,26 +1918,41 @@ export class TagDbService {
     return { relinkedCount, updatedPaths }
   }
 
-  // --- Path Sync Helper (supports both single file & directory tree moves/renames) ---
-  public handleFilePathChanged(oldPath: string, newPath: string): boolean {
-    const db = this.loadDb()
-    const oldResolved = path.resolve(oldPath)
-    const newResolved = path.resolve(newPath)
-    const oldKey = normalizePathKey(oldResolved)
-    const newKey = normalizePathKey(newResolved)
-    if (oldKey === newKey) return false
+  // --- Path Sync Helpers (supports single, tree, & batched multi-file moves/renames) ---
+  public handleBatchFilePathsChanged(pairs: { oldPath: string; newPath: string }[]): boolean {
+    if (!pairs || pairs.length === 0) return false
+    const rules = pairs
+      .map((p) => {
+        const oldResolved = path.resolve(p.oldPath)
+        const newResolved = path.resolve(p.newPath)
+        const oldKey = normalizePathKey(oldResolved)
+        const newKey = normalizePathKey(newResolved)
+        return {
+          oldResolved,
+          newResolved,
+          oldKey,
+          newKey,
+          oldKeyPrefix: oldKey.endsWith(path.sep) ? oldKey : `${oldKey}${path.sep}`
+        }
+      })
+      .filter((r) => r.oldKey !== r.newKey)
+    if (rules.length === 0) return false
 
-    const oldKeyPrefix = oldKey.endsWith(path.sep) ? oldKey : `${oldKey}${path.sep}`
+    const exactRuleMap = new Map(rules.map((r) => [r.oldKey, r]))
     const remapPath = (candidatePath: string): string | null => {
       const candidateKey = normalizePathKey(candidatePath)
-      if (candidateKey === oldKey) return newResolved
-      if (candidateKey.startsWith(oldKeyPrefix)) {
-        const rel = path.relative(oldResolved, path.resolve(candidatePath))
-        return path.join(newResolved, rel)
+      const exact = exactRuleMap.get(candidateKey)
+      if (exact) return exact.newResolved
+      for (const r of rules) {
+        if (candidateKey.startsWith(r.oldKeyPrefix)) {
+          const rel = path.relative(r.oldResolved, path.resolve(candidatePath))
+          return path.join(r.newResolved, rel)
+        }
       }
       return null
     }
 
+    const db = this.loadDb()
     let changed = false
     const nextFileTags: Record<string, string[]> = {}
     for (const [k, tids] of Object.entries(db.fileTags)) {
@@ -2055,6 +2082,10 @@ export class TagDbService {
       })
     }
     return changed
+  }
+
+  public handleFilePathChanged(oldPath: string, newPath: string): boolean {
+    return this.handleBatchFilePathsChanged([{ oldPath, newPath }])
   }
 }
 

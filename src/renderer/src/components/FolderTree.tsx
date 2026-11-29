@@ -8,11 +8,33 @@ import {
   FolderPlus,
   RefreshCw,
   Plus,
-  FolderKanban
+  FolderKanban,
+  Copy,
+  FolderInput,
+  X,
+  CheckCircle2,
+  AlertCircle
 } from 'lucide-react'
 import { useExplorerStore } from '../store/useExplorerStore'
-import { useTagStore } from '../store/useTagStore'
+import { useTagStore, normalizePathKey } from '../store/useTagStore'
+import { useTransferStore } from '../store/useTransferStore'
 import { DriveInfo, FileEntry } from '../types'
+
+function formatTransferBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  const k = 1024
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(k)))
+  return `${(bytes / Math.pow(k, i)).toFixed(i >= 2 ? 1 : 0)} ${units[i]}`
+}
+
+function formatEta(etaSeconds: number | null): string {
+  if (etaSeconds === null || etaSeconds <= 0) return '계산 중...'
+  if (etaSeconds < 60) return `약 ${etaSeconds}초 남음`
+  const mins = Math.floor(etaSeconds / 60)
+  const secs = etaSeconds % 60
+  return `약 ${mins}분 ${secs}초 남음`
+}
 
 interface TreeNode {
   path: string
@@ -24,8 +46,10 @@ interface TreeNode {
 }
 
 export const FolderTree: React.FC = () => {
-  const { tabs, activeTabId, setTabPath, refreshCurrentTab } = useExplorerStore()
+  const { tabs, activeTabId, setTabPath, selectedFile, clearActivePreviewIfTrashed } =
+    useExplorerStore()
   const { workspaces, activeWorkspaceId, setWorkspaceModalOpen } = useTagStore()
+  const { activeTransfer, startTransfer, cancelTransfer, dismissTransfer } = useTransferStore()
   const activeTab = tabs.find((t) => t.id === activeTabId)
   const currentPath = activeTab?.path || 'C:\\'
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) || null
@@ -187,34 +211,56 @@ export const FolderTree: React.FC = () => {
     }
   }
 
-  // Drop file onto folder in tree -> Move file!
+  // Drop file(s) onto folder in tree -> Non-blocking background Move!
   const handleDropOnFolder = async (e: React.DragEvent, targetFolderPath: string) => {
     e.preventDefault()
     e.stopPropagation()
     setDragOverPath(null)
 
     const jsonData = e.dataTransfer.getData('application/json')
-    let sourcePath = ''
+    const sourcePaths: string[] = []
     if (jsonData) {
       try {
         const parsed = JSON.parse(jsonData)
-        sourcePath = parsed.path
+        if (Array.isArray(parsed.items)) {
+          for (const item of parsed.items) {
+            if (item?.path) sourcePaths.push(item.path)
+          }
+        } else if (parsed.path) {
+          sourcePaths.push(parsed.path)
+        }
       } catch {
         // Fallback
       }
     }
-    if (!sourcePath) {
-      sourcePath = e.dataTransfer.getData('text/plain')
+    if (sourcePaths.length === 0) {
+      const plain = e.dataTransfer.getData('text/plain')
+      if (plain) sourcePaths.push(plain)
     }
 
-    if (sourcePath && sourcePath !== targetFolderPath) {
+    const filtered = sourcePaths.filter((p) => p && p !== targetFolderPath)
+    if (filtered.length > 0) {
       try {
-        if (typeof window !== 'undefined' && window.electronAPI?.moveFile) {
-          const res = await window.electronAPI.moveFile(sourcePath, targetFolderPath)
-          if (res.success) {
-            await refreshCurrentTab()
-            await loadFolderChildren(targetFolderPath)
+        if (selectedFile) {
+          const selKey = normalizePathKey(selectedFile.path)
+          const hitsPreview = filtered.some((p) => {
+            const k = normalizePathKey(p)
+            return selKey === k || selKey.startsWith(`${k}\\`) || selKey.startsWith(`${k}/`)
+          })
+          if (hitsPreview) {
+            clearActivePreviewIfTrashed(new Set([selKey]))
+            await new Promise((r) => setTimeout(r, 120))
           }
+        }
+
+        const res = await startTransfer({
+          action: 'move',
+          sourcePaths: filtered,
+          targetDir: targetFolderPath,
+          resolution: 'rename'
+        })
+        if (res && res.movedPairs && res.movedPairs.length > 0) {
+          await loadFolderChildren(targetFolderPath)
         }
       } catch (err) {
         console.error('Failed to move file to tree folder:', err)
@@ -413,6 +459,107 @@ export const FolderTree: React.FC = () => {
 
         {drives.map((drive) => renderItem(drive, 0))}
       </div>
+
+      {/* Bottom Transfer Progress Card (Copy / Cut-Move Progress, ETA & Cancel) */}
+      {activeTransfer && (
+        <div className="shrink-0 border-t border-zinc-800 bg-zinc-900/90 p-2.5 space-y-1.5 text-[11px]">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {activeTransfer.status === 'running' ? (
+                activeTransfer.action === 'move' ? (
+                  <FolderInput className="w-3.5 h-3.5 text-amber-400 shrink-0 animate-pulse" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-blue-400 shrink-0 animate-pulse" />
+                )
+              ) : activeTransfer.status === 'completed' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              )}
+              <span className="font-semibold text-zinc-100 truncate">
+                {activeTransfer.status === 'running'
+                  ? activeTransfer.action === 'move'
+                    ? '파일 이동 중'
+                    : '파일 복사 중'
+                  : activeTransfer.status === 'completed'
+                    ? activeTransfer.action === 'move'
+                      ? '이동 완료'
+                      : '복사 완료'
+                    : activeTransfer.status === 'cancelled'
+                      ? '전송 취소됨'
+                      : '전송 오류'}
+              </span>
+              <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                ({activeTransfer.completedFiles}/{activeTransfer.totalFiles})
+              </span>
+            </div>
+
+            {activeTransfer.status === 'running' ? (
+              <button
+                type="button"
+                onClick={() => cancelTransfer()}
+                className="px-2 py-0.5 rounded bg-red-950/70 hover:bg-red-900 border border-red-500/50 text-[10px] font-medium text-red-200 transition shrink-0"
+              >
+                취소
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => dismissTransfer()}
+                className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition shrink-0"
+                title="닫기"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="text-[10px] text-zinc-400 space-y-0.5">
+            {activeTransfer.currentFileName && (
+              <p className="truncate text-zinc-300" title={activeTransfer.currentFileName}>
+                {activeTransfer.currentFileName}
+              </p>
+            )}
+            <p className="truncate text-zinc-500" title={activeTransfer.targetDir}>
+              →{' '}
+              {activeTransfer.targetDir.split('\\').pop() ||
+                activeTransfer.targetDir.split('/').pop() ||
+                activeTransfer.targetDir}
+            </p>
+          </div>
+
+          <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+            <div
+              className={`h-full transition-all duration-150 ${
+                activeTransfer.status === 'completed'
+                  ? 'bg-emerald-500'
+                  : activeTransfer.status === 'cancelled' || activeTransfer.status === 'error'
+                    ? 'bg-red-500'
+                    : activeTransfer.action === 'move'
+                      ? 'bg-amber-500'
+                      : 'bg-blue-500'
+              }`}
+              style={{ width: `${Math.max(0, Math.min(100, activeTransfer.percent))}%` }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
+            <span>
+              {activeTransfer.percent}% · {formatTransferBytes(activeTransfer.copiedBytes)}/
+              {formatTransferBytes(activeTransfer.totalBytes)}
+            </span>
+            {activeTransfer.status === 'running' && (
+              <span className="text-zinc-300">
+                {activeTransfer.bytesPerSec > 0
+                  ? `${formatTransferBytes(activeTransfer.bytesPerSec)}/s · ${formatEta(
+                      activeTransfer.etaSeconds
+                    )}`
+                  : '준비 중...'}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

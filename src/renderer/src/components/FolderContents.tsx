@@ -23,7 +23,10 @@ import {
   Star,
   Tag as TagIcon,
   Shuffle,
-  SkipForward
+  SkipForward,
+  Copy,
+  Scissors,
+  ClipboardPaste
 } from 'lucide-react'
 import { useExplorerStore, SortColumn, getEntrySelectionKey } from '../store/useExplorerStore'
 import { useTagStore, normalizePathKey } from '../store/useTagStore'
@@ -82,6 +85,9 @@ export const FolderContents: React.FC = () => {
     selectedFilePaths,
     clearSelection,
     clipboard,
+    copyToClipboard,
+    clearClipboard,
+    pasteFromClipboard,
     selectFile,
     setSelectionKeys,
     commitMarqueeSelection,
@@ -158,14 +164,18 @@ export const FolderContents: React.FC = () => {
     y: number
     file: FileEntry
   } | null>(null)
+  const [bgPasteMenu, setBgPasteMenu] = useState<{ x: number; y: number } | null>(null)
 
   const tagMap = React.useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const typeMap = React.useMemo(() => new Map(tagTypes.map((t) => [t.id, t])), [tagTypes])
 
   // Close context menu on outside click, Escape, or scroll
   useEffect(() => {
-    if (!fileContextMenu) return
-    const close = () => setFileContextMenu(null)
+    if (!fileContextMenu && !bgPasteMenu) return
+    const close = () => {
+      setFileContextMenu(null)
+      setBgPasteMenu(null)
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close()
     }
@@ -178,7 +188,7 @@ export const FolderContents: React.FC = () => {
       window.removeEventListener('keydown', onKey)
       el?.removeEventListener('scroll', close)
     }
-  }, [fileContextMenu])
+  }, [fileContextMenu, bgPasteMenu])
 
   // Close sort menu on click outside
   useEffect(() => {
@@ -1023,12 +1033,74 @@ export const FolderContents: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Clipboard Action Banner (Copy / Cut waiting items) */}
+        {clipboard && clipboard.files.length > 0 && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t text-xs ${
+              clipboard.op === 'cut'
+                ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                : 'bg-blue-950/30 border-blue-500/40 text-blue-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {clipboard.op === 'cut' ? (
+                <Scissors className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              )}
+              <span className="font-semibold shrink-0">
+                {clipboard.op === 'cut' ? '잘라내기 대기' : '복사 대기'} ({clipboard.files.length}
+                개):
+              </span>
+              <span className="truncate text-[11px] opacity-90">
+                {clipboard.files[0].name}
+                {clipboard.files.length > 1 ? ` 외 ${clipboard.files.length - 1}개` : ''}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={viewSource !== 'folder'}
+                onClick={() => pasteFromClipboard()}
+                title={
+                  viewSource === 'folder'
+                    ? '현재 폴더에 붙여넣기 (Ctrl+V)'
+                    : '폴더 탭으로 이동한 뒤 붙여넣을 수 있습니다'
+                }
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed transition"
+              >
+                <ClipboardPaste className="w-3 h-3" />
+                <span>
+                  {viewSource === 'folder' ? '여기에 붙여넣기 (Ctrl+V)' : '폴더 탭에서 Ctrl+V'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => clearClipboard()}
+                className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-300 transition"
+              >
+                취소
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 2. Main Contents Body (Details Table vs Thumbnail Grid + Marquee Selection) */}
       <div
         ref={containerRef}
         onMouseDown={handleContainerMouseDown}
+        onContextMenu={(e) => {
+          const target = e.target as HTMLElement | null
+          if (target?.closest('[data-index]')) return
+          if (clipboard && clipboard.files.length > 0 && viewSource === 'folder') {
+            e.preventDefault()
+            setFileContextMenu(null)
+            setBgPasteMenu({ x: e.clientX, y: e.clientY })
+          }
+        }}
         className="flex-1 overflow-auto relative select-none"
       >
         {marqueeRect && marqueeRect.width > 2 && marqueeRect.height > 2 && (
@@ -1657,6 +1729,43 @@ export const FolderContents: React.FC = () => {
 
           {viewSource !== 'trash' ? (
             <>
+              <div className="my-1 border-t border-zinc-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  setFileContextMenu(null)
+                  copyToClipboard(false)
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 transition"
+              >
+                <Copy className="w-3.5 h-3.5 text-blue-400" />
+                <span>복사 (Ctrl+C)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFileContextMenu(null)
+                  copyToClipboard(true)
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 transition"
+              >
+                <Scissors className="w-3.5 h-3.5 text-amber-400" />
+                <span>잘라내기 (Ctrl+X)</span>
+              </button>
+              {clipboard && clipboard.files.length > 0 && viewSource === 'folder' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFileContextMenu(null)
+                    void pasteFromClipboard()
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-emerald-300 hover:bg-zinc-800 transition"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>여기에 붙여넣기 ({clipboard.files.length}개)</span>
+                </button>
+              )}
+              <div className="my-1 border-t border-zinc-800" />
               <button
                 type="button"
                 onClick={() => {
@@ -1714,6 +1823,44 @@ export const FolderContents: React.FC = () => {
               </button>
             </>
           )}
+        </div>
+      )}
+
+      {/* Background Right-Click Paste Menu */}
+      {bgPasteMenu && clipboard && clipboard.files.length > 0 && (
+        <div
+          style={{
+            left: Math.min(bgPasteMenu.x, window.innerWidth - 220),
+            top: Math.min(bgPasteMenu.y, window.innerHeight - 90)
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed z-50 w-56 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl py-1.5 text-xs"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setBgPasteMenu(null)
+              void pasteFromClipboard()
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-emerald-300 hover:bg-zinc-800 transition"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5 text-emerald-400" />
+            <span>
+              여기에 붙여넣기 ({clipboard.files.length}개 ·{' '}
+              {clipboard.op === 'cut' ? '이동' : '복사'})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBgPasteMenu(null)
+              clearClipboard()
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-zinc-400 hover:bg-zinc-800 transition"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>클립보드 비우기</span>
+          </button>
         </div>
       )}
     </div>
