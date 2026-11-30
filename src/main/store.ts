@@ -15,6 +15,8 @@ export const DEFAULT_SETTINGS: Settings = {
   appMode: 'tag',
   playFromBookmark: false,
   tagFilterLogic: 'type-and-within-or',
+  fileTagFilterLogic: 'type-and-within-or',
+  bookmarkTagFilterLogic: 'type-and-within-or',
   autoPlayVideo: true,
   videoMuted: false,
   videoVolume: 0.8,

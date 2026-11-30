@@ -112,6 +112,7 @@ export const FolderContents: React.FC = () => {
     bookmarks,
     indexedFiles,
     activeWorkspaceId,
+    crossSearchFileTags,
     selectedFileTagIds,
     selectedBookmarkTagIds,
     showUntaggedOnly,
@@ -954,6 +955,40 @@ export const FolderContents: React.FC = () => {
                       </span>
                     )
                   })}
+                  {crossSearchFileTags && selectedFileTagIds.size > 0 && (
+                    <>
+                      <span className="px-1.5 py-0 rounded bg-zinc-900 border border-zinc-700 text-[10px] font-mono text-zinc-300">
+                        AND
+                      </span>
+                      {Array.from(selectedFileTagIds).map((tid) => {
+                        const tag = tagMap.get(tid)
+                        if (!tag) return null
+                        const type = typeMap.get(tag.typeId)
+                        const color = tag.color || type?.color || '#3b82f6'
+                        return (
+                          <span
+                            key={`bm-ft-${tid}`}
+                            style={{ borderColor: `${color}88`, backgroundColor: `${color}22` }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] text-zinc-100"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full"
+                              style={{ backgroundColor: color }}
+                            />
+                            <span>{tag.name}</span>
+                            <button
+                              type="button"
+                              onClick={() => toggleFileTagFilter(tid, true)}
+                              className="text-zinc-400 hover:text-white ml-0.5"
+                              title="파일 태그 교차 필터에서 제거"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </>
+                  )}
                 </>
               ) : (
                 <>
@@ -1362,13 +1397,20 @@ export const FolderContents: React.FC = () => {
                 typeof window !== 'undefined' && window.electronAPI?.getMediaUrl
                   ? window.electronAPI.getMediaUrl(file.path)
                   : `media://local/${encodeURI(file.path.replace(/\\/g, '/'))}`
+              const isTypeShownOnThumb = (tt: TagType | undefined) =>
+                Boolean(
+                  tt &&
+                    (tt.showOnThumbnail !== undefined
+                      ? tt.showOnThumbnail
+                      : (tt.scope || 'file') === 'bookmark')
+                )
               const entryTagList = getEntryTagObjects(file)
               const checkedTagRows: { type: TagType; tags: Tag[] }[] = []
               const rowByTypeId = new Map<string, { type: TagType; tags: Tag[] }>()
               const remainingDotTags: Tag[] = []
               for (const tag of entryTagList) {
                 const tt = typeMap.get(tag.typeId)
-                if (tt?.showOnThumbnail) {
+                if (isTypeShownOnThumb(tt) && tt) {
                   let row = rowByTypeId.get(tt.id)
                   if (!row) {
                     row = { type: tt, tags: [] }
@@ -1497,9 +1539,7 @@ export const FolderContents: React.FC = () => {
                     {file.bookmarkId ? (
                       <span
                         title={`북마크 구간: ${getBookmarkRangeText(file)}`}
-                        className={`absolute ${
-                          checkedTagRows.length > 0 ? 'bottom-1' : 'top-1'
-                        } left-1 inline-flex items-center gap-0.5 bg-red-950/90 border border-red-500/60 px-1.5 py-0.5 rounded text-[9px] font-mono text-red-200 z-10`}
+                        className="absolute bottom-1 left-1 inline-flex items-center gap-0.5 bg-red-950/90 border border-red-500/60 px-1.5 py-0.5 rounded text-[9px] font-mono text-red-200 z-10"
                       >
                         <Star className="w-2.5 h-2.5 fill-red-400 text-red-400" />
                         <span>{getBookmarkRangeText(file)}</span>

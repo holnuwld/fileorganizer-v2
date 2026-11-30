@@ -7,6 +7,8 @@ export const DEFAULT_SETTINGS: Settings = {
   appMode: 'tag',
   playFromBookmark: false,
   tagFilterLogic: 'type-and-within-or',
+  fileTagFilterLogic: 'type-and-within-or',
+  bookmarkTagFilterLogic: 'type-and-within-or',
   autoPlayVideo: true,
   videoMuted: false,
   videoVolume: 0.8,
@@ -96,6 +98,8 @@ interface SettingsState {
   toggleAppMode: () => Promise<void>
   setPlayFromBookmark: (enabled: boolean) => Promise<void>
   setTagFilterLogic: (logic: TagFilterLogic) => Promise<void>
+  setFileTagFilterLogic: (logic: TagFilterLogic) => Promise<void>
+  setBookmarkTagFilterLogic: (logic: TagFilterLogic) => Promise<void>
 }
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
@@ -215,5 +219,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   setTagFilterLogic: async (logic: TagFilterLogic) => {
     await get().updateSettings({ tagFilterLogic: logic })
+  },
+
+  setFileTagFilterLogic: async (logic: TagFilterLogic) => {
+    await get().updateSettings({ fileTagFilterLogic: logic })
+  },
+
+  setBookmarkTagFilterLogic: async (logic: TagFilterLogic) => {
+    await get().updateSettings({ bookmarkTagFilterLogic: logic })
   }
 }))

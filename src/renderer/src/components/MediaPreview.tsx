@@ -250,7 +250,11 @@ export const MediaPreview: React.FC = () => {
   }, [selectedFile?.path, setSelectedBookmark])
 
   const effectiveDuration =
-    probeInfo?.durationSec && probeInfo.durationSec > 0 ? probeInfo.durationSec : duration
+    activeDecodeMode === 'hw-direct' && duration > 0
+      ? duration
+      : probeInfo?.durationSec && probeInfo.durationSec > 0
+        ? probeInfo.durationSec
+        : duration
   const effectiveCurrentTime =
     scrubPreviewSec !== null
       ? scrubPreviewSec
@@ -351,6 +355,29 @@ export const MediaPreview: React.FC = () => {
     return () => window.removeEventListener('keydown', handleEsc)
   }, [pendingRangeStart])
 
+  // Smooth 60fps playhead updates while playing so the yellow playhead stays exact over bookmarks
+  useEffect(() => {
+    if (!isPlaying || isScrubbing || !selectedFile || selectedFile.type !== 'video') return
+    let rafId = 0
+    const tick = () => {
+      if (videoRef.current) {
+        setCurrentTime(videoRef.current.currentTime)
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [isPlaying, isScrubbing, selectedFile?.path, selectedFile?.type])
+
+  const getLiveCurrentTime = (): number => {
+    const v = videoRef.current
+    if (!v) return playbackStateRef.current.effectiveCurrentTime || 0
+    const local = Number.isFinite(v.currentTime) ? v.currentTime : 0
+    return playbackStateRef.current.activeDecodeMode === 'sw-ffmpeg'
+      ? playbackStateRef.current.swStreamOffsetSec + local
+      : local
+  }
+
   const seekVideoTo = (targetSec: number, autoPlayAfter = true) => {
     const v = videoRef.current
     if (!v) return
@@ -436,7 +463,7 @@ export const MediaPreview: React.FC = () => {
 
   const triggerBookmarkNew = async () => {
     if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
-    const cur = playbackStateRef.current.effectiveCurrentTime || 0
+    const cur = getLiveCurrentTime()
     setPendingRange(null)
     const created = await addBookmark(selectedFile.path, { startTime: cur })
     if (created) {
@@ -447,7 +474,7 @@ export const MediaPreview: React.FC = () => {
 
   const triggerBookmarkStart = async () => {
     if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
-    const cur = playbackStateRef.current.effectiveCurrentTime || 0
+    const cur = getLiveCurrentTime()
     const tagState = useTagStore.getState()
     const selBm = tagState.selectedBookmark
     if (selBm && normalizePathKey(selBm.filePath) === normalizePathKey(selectedFile.path)) {
@@ -475,7 +502,7 @@ export const MediaPreview: React.FC = () => {
 
   const triggerBookmarkEnd = async () => {
     if (!videoRef.current || !selectedFile || selectedFile.type !== 'video') return
-    const cur = playbackStateRef.current.effectiveCurrentTime || 0
+    const cur = getLiveCurrentTime()
     const tagState = useTagStore.getState()
     const selBm = tagState.selectedBookmark
     if (selBm && normalizePathKey(selBm.filePath) === normalizePathKey(selectedFile.path)) {
@@ -569,7 +596,7 @@ export const MediaPreview: React.FC = () => {
         }
       } else if (action === 'seek' && typeof seconds === 'number') {
         const v = videoRef.current
-        const baseCur = playbackStateRef.current.effectiveCurrentTime
+        const baseCur = getLiveCurrentTime()
         const dur = playbackStateRef.current.effectiveDuration || v.duration || 0
         const newTime = Math.max(0, dur > 0 ? Math.min(dur, baseCur + seconds) : baseCur + seconds)
         seekVideoTo(newTime, !v.paused)
@@ -584,7 +611,7 @@ export const MediaPreview: React.FC = () => {
         }
         const fps = playbackStateRef.current.probeInfo?.fps
         const frameDur = fps && fps > 0 && fps <= 240 ? 1 / fps : 1 / 30
-        const baseCur = playbackStateRef.current.effectiveCurrentTime
+        const baseCur = getLiveCurrentTime()
         const dur = playbackStateRef.current.effectiveDuration || v.duration || 0
         const delta = frames * frameDur
         const newTime = Math.max(0, dur > 0 ? Math.min(dur, baseCur + delta) : baseCur + delta)
@@ -1472,13 +1499,13 @@ export const MediaPreview: React.FC = () => {
             <div className="relative h-2 bg-zinc-800 rounded-full group-hover:h-2.5 transition-all">
               {/* Progress filled bar */}
               <div
-                className="absolute left-0 top-0 bottom-0 bg-blue-500/80 rounded-full pointer-events-none"
+                className="absolute left-0 top-0 bottom-0 bg-blue-500/75 rounded-full pointer-events-none"
                 style={{
-                  width: `${effectiveDuration > 0 ? Math.min(100, (effectiveCurrentTime / effectiveDuration) * 100) : 0}%`
+                  width: `${effectiveDuration > 0 ? Math.max(0, Math.min(100, (effectiveCurrentTime / effectiveDuration) * 100)) : 0}%`
                 }}
               />
 
-              {/* Slim Red Bookmark Markers on Playbar */}
+              {/* Exact Red Bookmark Markers on Playbar */}
               {effectiveDuration > 0 &&
                 fileBookmarks.map((bm) => {
                   const startPct = Math.max(
@@ -1510,9 +1537,9 @@ export const MediaPreview: React.FC = () => {
                           title={tip}
                           style={{
                             left: `${startPct}%`,
-                            width: `${Math.max(0.6, endPct - startPct)}%`
+                            right: `${Math.max(0, 100 - endPct)}%`
                           }}
-                          className={`absolute top-0 bottom-0 bg-red-500/80 hover:bg-red-400 z-10 cursor-pointer ${
+                          className={`absolute top-0 bottom-0 bg-red-500/65 hover:bg-red-400/75 z-10 cursor-pointer ${
                             isBmSelected ? 'ring-1 ring-white/80' : ''
                           }`}
                         />
@@ -1525,7 +1552,7 @@ export const MediaPreview: React.FC = () => {
                         }}
                         title={tip}
                         style={{ left: `${startPct}%` }}
-                        className={`absolute top-0 bottom-0 -translate-x-1/2 w-[2px] bg-red-500 hover:bg-red-300 z-20 cursor-pointer ${
+                        className={`absolute top-0 bottom-0 -translate-x-1/2 w-[1.5px] bg-red-500 hover:bg-red-300 z-20 cursor-pointer ${
                           isBmSelected ? 'ring-1 ring-white/80' : ''
                         }`}
                       />
@@ -1538,7 +1565,7 @@ export const MediaPreview: React.FC = () => {
                           }}
                           title={tip}
                           style={{ left: `${endPct}%` }}
-                          className="absolute top-0 bottom-0 -translate-x-1/2 w-[2px] bg-red-400 z-20 cursor-pointer"
+                          className="absolute top-0 bottom-0 -translate-x-1/2 w-[1.5px] bg-red-400 z-20 cursor-pointer"
                         />
                       )}
                     </React.Fragment>
@@ -1570,11 +1597,21 @@ export const MediaPreview: React.FC = () => {
                 />
               )}
 
-              {/* Scrubber thumb */}
+              {/* Always-visible bright yellow vertical playhead line */}
+              {effectiveDuration > 0 && (
+                <div
+                  style={{
+                    left: `${Math.max(0, Math.min(100, (effectiveCurrentTime / effectiveDuration) * 100))}%`
+                  }}
+                  className="absolute -top-1 -bottom-1 -translate-x-1/2 w-[2.5px] rounded-full bg-yellow-400 shadow-[0_0_6px_rgba(250,204,21,0.95)] pointer-events-none z-30"
+                />
+              )}
+
+              {/* Hover scrubber thumb */}
               <div
-                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white shadow-md border border-blue-500 opacity-0 group-hover:opacity-100 transition-opacity z-30 pointer-events-none"
+                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-yellow-300 shadow-md border border-yellow-600 opacity-0 group-hover:opacity-100 transition-opacity z-30 pointer-events-none"
                 style={{
-                  left: `${effectiveDuration > 0 ? Math.min(100, (effectiveCurrentTime / effectiveDuration) * 100) : 0}%`
+                  left: `${effectiveDuration > 0 ? Math.max(0, Math.min(100, (effectiveCurrentTime / effectiveDuration) * 100)) : 0}%`
                 }}
               />
             </div>
@@ -1595,7 +1632,7 @@ export const MediaPreview: React.FC = () => {
                 )}
               </button>
 
-              <span className="font-mono text-[11px] text-zinc-300">
+              <span className="font-mono text-sm font-semibold text-zinc-100 tabular-nums tracking-tight">
                 {formatDuration(effectiveCurrentTime)} / {formatDuration(effectiveDuration)}
               </span>
             </div>
@@ -1683,11 +1720,15 @@ export const MediaPreview: React.FC = () => {
             </div>
           </div>
 
-          {/* Bookmarks Strip (Time-only + tag dots + Clear All) */}
-          {fileBookmarks.length > 0 && (
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/70">
-              <div className="flex items-center gap-1.5 overflow-x-auto flex-1 min-w-0">
-                {fileBookmarks.map((bm) => {
+          {/* Bookmarks Strip (2-row wrapped layout with reserved height, no horizontal scroll) */}
+          <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-zinc-800/70">
+            <div className="flex flex-wrap content-start items-start gap-1.5 min-h-[48px] max-h-[56px] overflow-y-auto overflow-x-hidden flex-1 min-w-0">
+              {fileBookmarks.length === 0 ? (
+                <span className="text-[10px] text-zinc-600 font-mono py-0.5">
+                  북마크 없음 (V: 추가 · B: 시작 · N: 종료)
+                </span>
+              ) : (
+                fileBookmarks.map((bm) => {
                   const hasRange = bm.endTime !== undefined && bm.endTime > bm.startTime
                   const isBmSelected =
                     selectedBookmark &&
@@ -1765,9 +1806,11 @@ export const MediaPreview: React.FC = () => {
                       </button>
                     </div>
                   )
-                })}
-              </div>
+                })
+              )}
+            </div>
 
+            {fileBookmarks.length > 0 && (
               <button
                 type="button"
                 onClick={() => clearBookmarksForFile(selectedFile.path)}
@@ -1777,8 +1820,8 @@ export const MediaPreview: React.FC = () => {
                 <Trash2 className="w-3 h-3" />
                 <span>모두 삭제</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 

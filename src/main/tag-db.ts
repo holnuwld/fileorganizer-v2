@@ -137,6 +137,7 @@ function createDefaultDb(): TagDatabaseState {
     fileTags: {},
     knownFiles: {},
     tagSlots: createEmptySlots(),
+    bookmarkTagSlots: createEmptySlots(),
     tagSlotPresets: [],
     bookmarks: {},
     tempTrash: [],
@@ -206,6 +207,12 @@ export class TagDbService {
           tagSlots: {
             ...createEmptySlots(),
             ...(parsed.tagSlots && typeof parsed.tagSlots === 'object' ? parsed.tagSlots : {})
+          },
+          bookmarkTagSlots: {
+            ...createEmptySlots(),
+            ...(parsed.bookmarkTagSlots && typeof parsed.bookmarkTagSlots === 'object'
+              ? parsed.bookmarkTagSlots
+              : {})
           },
           tagSlotPresets: Array.isArray(parsed.tagSlotPresets) ? parsed.tagSlotPresets : [],
           bookmarks:
@@ -537,6 +544,15 @@ export class TagDbService {
         nextSlots[Number(slotId)] = null
       }
     }
+    const nextBookmarkSlots: Record<number, string | null> = {
+      ...createEmptySlots(),
+      ...(db.bookmarkTagSlots || {})
+    }
+    for (const [slotId, tid] of Object.entries(nextBookmarkSlots)) {
+      if (tid && (removedTagIds.has(tid) || tid === typeSlotValue)) {
+        nextBookmarkSlots[Number(slotId)] = null
+      }
+    }
     const nextPresets = db.tagSlotPresets.map((preset) => {
       const cleaned: Record<number, string | null> = {}
       for (const [slotId, tid] of Object.entries(preset.slots)) {
@@ -560,6 +576,7 @@ export class TagDbService {
       tags: nextTags,
       fileTags: nextFileTags,
       tagSlots: nextSlots,
+      bookmarkTagSlots: nextBookmarkSlots,
       tagSlotPresets: nextPresets,
       bookmarks: nextBookmarks
     })
@@ -684,6 +701,13 @@ export class TagDbService {
     for (const [slotId, tid] of Object.entries(nextSlots)) {
       if (tid === id) nextSlots[Number(slotId)] = null
     }
+    const nextBookmarkSlots: Record<number, string | null> = {
+      ...createEmptySlots(),
+      ...(db.bookmarkTagSlots || {})
+    }
+    for (const [slotId, tid] of Object.entries(nextBookmarkSlots)) {
+      if (tid === id) nextBookmarkSlots[Number(slotId)] = null
+    }
     const nextPresets = db.tagSlotPresets.map((preset) => {
       const cleaned: Record<number, string | null> = {}
       for (const [slotId, tid] of Object.entries(preset.slots)) {
@@ -705,6 +729,7 @@ export class TagDbService {
       tags: db.tags.filter((t) => t.id !== id),
       fileTags: nextFileTags,
       tagSlots: nextSlots,
+      bookmarkTagSlots: nextBookmarkSlots,
       tagSlotPresets: nextPresets,
       bookmarks: nextBookmarks
     })
@@ -920,22 +945,37 @@ export class TagDbService {
   }
 
   // --- Tag Slots & Presets ---
-  public saveTagSlots(slots: Record<number, string | null>): Record<number, string | null> {
+  public saveTagSlots(
+    slots: Record<number, string | null>,
+    scope?: TagScope
+  ): Record<number, string | null> {
     const db = this.loadDb()
     const normalized = createEmptySlots()
     for (let i = 1; i <= 18; i++) {
       normalized[i] = slots[i] || null
     }
-    this.saveDb({
-      ...db,
-      tagSlots: normalized
-    })
+    if (scope === 'bookmark') {
+      this.saveDb({
+        ...db,
+        bookmarkTagSlots: normalized
+      })
+    } else {
+      this.saveDb({
+        ...db,
+        tagSlots: normalized
+      })
+    }
     return normalized
   }
 
-  public saveTagSlotPreset(name: string, slots: Record<number, string | null>): TagSlotPreset {
+  public saveTagSlotPreset(
+    name: string,
+    slots: Record<number, string | null>,
+    scope?: TagScope
+  ): TagSlotPreset {
     const db = this.loadDb()
     const trimmed = name.trim() || '태그 프리셋'
+    const resolvedScope: TagScope = scope === 'bookmark' ? 'bookmark' : 'file'
     const normalizedSlots = createEmptySlots()
     for (let i = 1; i <= 18; i++) {
       normalizedSlots[i] = slots[i] || null
@@ -944,9 +984,15 @@ export class TagDbService {
       id: `tag-preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: trimmed,
       createdAt: Date.now(),
+      scope: resolvedScope,
       slots: normalizedSlots
     }
-    const updated = [preset, ...db.tagSlotPresets.filter((p) => p.name !== trimmed)]
+    const updated = [
+      preset,
+      ...db.tagSlotPresets.filter(
+        (p) => !(p.name === trimmed && (p.scope || 'file') === resolvedScope)
+      )
+    ]
     this.saveDb({
       ...db,
       tagSlotPresets: updated

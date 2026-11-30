@@ -2237,7 +2237,8 @@ app.whenReady().then(async () => {
       'utf8'
     )
     assert.ok(
-      tagPanelSrc.includes('checked={Boolean(tagType.showOnThumbnail)}') &&
+      (tagPanelSrc.includes('checked={Boolean(tagType.showOnThumbnail)}') ||
+        tagPanelSrc.includes('checked={isShownOnThumb}')) &&
         tagPanelSrc.includes('updateTagType(tagType.id, { showOnThumbnail: e.target.checked })'),
       'TagPanel must render a checkbox toggling TagType.showOnThumbnail'
     )
@@ -2364,6 +2365,101 @@ app.whenReady().then(async () => {
         tagStoreSrc.includes("file.type !== 'image' && file.type !== 'video'") &&
         tagStoreSrc.includes('trashSet.has(key)'),
       'computeFolderTagStatusMap must aggregate media-only recursively and exclude tempTrash'
+    )
+  })
+
+  await test('5.32 Separate bookmarkTagSlots, temp-trash slot, cross-search 2-col TagPanel & yellow playhead regressions', async () => {
+    const fType = tagDbService.createTagType('FileSepType', '#3b82f6', 'file')
+    const fTag = tagDbService.createTag('FileSepTag', fType.id, undefined, 'file')
+    const bType = tagDbService.createTagType('BmSepType', '#ef4444', 'bookmark')
+    const bTag = tagDbService.createTag('BmSepTag', bType.id, undefined, 'bookmark')
+
+    const fileSlotsPayload = { 1: fTag.id, 2: 'special:temp-trash' }
+    const bmSlotsPayload = { 1: bTag.id, 2: `type:${bType.id}`, 3: 'special:temp-trash' }
+    await ipcRendererMock.invoke('tag:saveSlots', fileSlotsPayload, 'file')
+    await ipcRendererMock.invoke('tag:saveSlots', bmSlotsPayload, 'bookmark')
+
+    const fPreset = await ipcRendererMock.invoke('tag:savePreset', 'SepPreset', fileSlotsPayload, 'file')
+    const bPreset = await ipcRendererMock.invoke('tag:savePreset', 'SepPreset', bmSlotsPayload, 'bookmark')
+    assert.strictEqual(fPreset.scope, 'file')
+    assert.strictEqual(bPreset.scope, 'bookmark')
+
+    const fresh = new TagDbService()
+    fresh.setDbPath(TEST_V2_DB_PATH)
+    const freshState = fresh.getState()
+    assert.strictEqual(freshState.tagSlots[1], fTag.id)
+    assert.strictEqual(freshState.tagSlots[2], 'special:temp-trash')
+    assert.strictEqual(freshState.bookmarkTagSlots[1], bTag.id)
+    assert.strictEqual(freshState.bookmarkTagSlots[2], `type:${bType.id}`)
+    assert.strictEqual(freshState.bookmarkTagSlots[3], 'special:temp-trash')
+    assert.ok(freshState.tagSlotPresets.some((p) => p.id === fPreset.id && p.scope === 'file'))
+    assert.ok(freshState.tagSlotPresets.some((p) => p.id === bPreset.id && p.scope === 'bookmark'))
+
+    // Delete bookmark tag & type must clean bookmarkTagSlots as well
+    await ipcRendererMock.invoke('tag:delete', bTag.id)
+    assert.strictEqual(tagDbService.getState().bookmarkTagSlots[1], null)
+    assert.strictEqual(tagDbService.getState().bookmarkTagSlots[2], `type:${bType.id}`)
+    await ipcRendererMock.invoke('tagType:delete', bType.id)
+    assert.strictEqual(tagDbService.getState().bookmarkTagSlots[2], null)
+
+    // UI regression assertions across modified components
+    const tagSlotsSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'TagSlots.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      tagSlotsSrc.includes('bookmarkTagSlots') &&
+        tagSlotsSrc.includes('TEMP_TRASH_SLOT_VALUE') &&
+        tagSlotsSrc.includes('application/x-fmo-temp-trash'),
+      'TagSlots must separate bookmarkTagSlots and support TEMP_TRASH_SLOT_VALUE'
+    )
+
+    const tagPanelSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'TagPanel.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      tagPanelSrc.includes('crossSearchFileTags') &&
+        tagPanelSrc.includes('grid-cols-2') &&
+        tagPanelSrc.includes('application/x-fmo-temp-trash'),
+      'TagPanel must support cross-search, 2-col responsive layout, and draggable temp trash'
+    )
+
+    const folderContentsSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'FolderContents.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      folderContentsSrc.includes("(tt.scope || 'file') === 'bookmark'") &&
+        folderContentsSrc.includes('className="absolute bottom-1 left-1'),
+      'FolderContents must show bookmark tags top-left by default and keep timeline badge bottom-left'
+    )
+
+    const mediaPreviewSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'components', 'MediaPreview.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      mediaPreviewSrc.includes('bg-yellow-400') &&
+        mediaPreviewSrc.includes('flex-wrap content-start') &&
+        mediaPreviewSrc.includes('text-sm font-semibold text-zinc-100'),
+      'MediaPreview must show yellow playhead, 2-row wrapped bookmarks, and larger bottom time'
+    )
+
+    const appSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'App.tsx'),
+      'utf8'
+    )
+    assert.ok(appSrc.includes('760'), 'App must widen TagPanel max width for 2-col layout')
+
+    const tagStoreSrc = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'renderer', 'src', 'store', 'useTagStore.ts'),
+      'utf8'
+    )
+    assert.ok(
+      tagStoreSrc.includes("special:temp-trash") &&
+        tagStoreSrc.includes("filterLogic === 'any-or'"),
+      'useTagStore must support TEMP_TRASH_SLOT_VALUE and any-or filter logic'
     )
   })
 

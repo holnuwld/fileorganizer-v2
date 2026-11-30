@@ -502,9 +502,10 @@ export function registerIpcHandlers(): void {
     'tag:saveSlots',
     async (
       _event,
-      slots: Record<number, string | null>
+      slots: Record<number, string | null>,
+      scope?: TagScope
     ): Promise<Record<number, string | null>> => {
-      return tagDbService.saveTagSlots(slots)
+      return tagDbService.saveTagSlots(slots, scope)
     }
   )
 
@@ -513,9 +514,10 @@ export function registerIpcHandlers(): void {
     async (
       _event,
       name: string,
-      slots: Record<number, string | null>
+      slots: Record<number, string | null>,
+      scope?: TagScope
     ): Promise<TagSlotPreset> => {
-      return tagDbService.saveTagSlotPreset(name, slots)
+      return tagDbService.saveTagSlotPreset(name, slots, scope)
     }
   )
 

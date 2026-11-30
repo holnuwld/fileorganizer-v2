@@ -36,7 +36,7 @@ export type PresetConfig = {
 
 export type AppMode = 'move' | 'tag'
 
-export type TagFilterLogic = 'type-and-within-or' | 'all-and'
+export type TagFilterLogic = 'type-and-within-or' | 'all-and' | 'any-or'
 
 export type WindowBounds = {
   width: number
@@ -79,6 +79,7 @@ export type TagSlotPreset = {
   id: string
   name: string
   createdAt: number
+  scope?: TagScope
   slots: Record<number, string | null>
 }
 
@@ -141,6 +142,7 @@ export type TagDatabaseState = {
   fileTags: Record<string, string[]>
   knownFiles: Record<string, FileEntry>
   tagSlots: Record<number, string | null>
+  bookmarkTagSlots?: Record<number, string | null>
   tagSlotPresets: TagSlotPreset[]
   bookmarks: Record<string, VideoBookmark[]>
   tempTrash: TempTrashItem[]
@@ -158,6 +160,8 @@ export type Settings = {
   appMode: AppMode
   playFromBookmark: boolean
   tagFilterLogic: TagFilterLogic
+  fileTagFilterLogic?: TagFilterLogic
+  bookmarkTagFilterLogic?: TagFilterLogic
 
   // Settings schema version for safe defaults migration
   settingsVersion?: number

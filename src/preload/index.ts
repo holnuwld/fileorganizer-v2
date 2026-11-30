@@ -126,8 +126,15 @@ export type CustomElectronAPI = {
     typeId: string
   ) => Promise<{ appliedTag: Tag | null; updatedPaths: string[]; clearedType?: boolean }>
   restoreFileTagsSnapshot: (entries: { file: FileEntry; tagIds: string[] }[]) => Promise<boolean>
-  saveTagSlots: (slots: Record<number, string | null>) => Promise<Record<number, string | null>>
-  saveTagSlotPreset: (name: string, slots: Record<number, string | null>) => Promise<TagSlotPreset>
+  saveTagSlots: (
+    slots: Record<number, string | null>,
+    scope?: TagScope
+  ) => Promise<Record<number, string | null>>
+  saveTagSlotPreset: (
+    name: string,
+    slots: Record<number, string | null>,
+    scope?: TagScope
+  ) => Promise<TagSlotPreset>
   deleteTagSlotPreset: (id: string) => Promise<boolean>
   addBookmark: (
     filePath: string,
@@ -310,10 +317,15 @@ export const customApi: CustomElectronAPI = {
     ipcRenderer.invoke('tag:cycleTypeOnFiles', files, typeId),
   restoreFileTagsSnapshot: (entries: { file: FileEntry; tagIds: string[] }[]): Promise<boolean> =>
     ipcRenderer.invoke('tag:restoreFileTagsSnapshot', entries),
-  saveTagSlots: (slots: Record<number, string | null>): Promise<Record<number, string | null>> =>
-    ipcRenderer.invoke('tag:saveSlots', slots),
-  saveTagSlotPreset: (name: string, slots: Record<number, string | null>): Promise<TagSlotPreset> =>
-    ipcRenderer.invoke('tag:savePreset', name, slots),
+  saveTagSlots: (
+    slots: Record<number, string | null>,
+    scope?: TagScope
+  ): Promise<Record<number, string | null>> => ipcRenderer.invoke('tag:saveSlots', slots, scope),
+  saveTagSlotPreset: (
+    name: string,
+    slots: Record<number, string | null>,
+    scope?: TagScope
+  ): Promise<TagSlotPreset> => ipcRenderer.invoke('tag:savePreset', name, slots, scope),
   deleteTagSlotPreset: (id: string): Promise<boolean> =>
     ipcRenderer.invoke('tag:deletePreset', id),
   addBookmark: (

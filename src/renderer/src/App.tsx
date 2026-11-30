@@ -100,7 +100,7 @@ export const App: React.FC = () => {
   })
   const [tagPanelWidth, setTagPanelWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('fmo_v2_tag_width'))
-    return saved >= 170 && saved <= 380 ? saved : 220
+    return saved >= 170 && saved <= 760 ? saved : 220
   })
   const [rightWidth, setRightWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('fmo_v2_right_width'))
@@ -209,8 +209,8 @@ export const App: React.FC = () => {
     const handleMouseMove = (moveEvent: MouseEvent) => {
       if (!isDraggingTagPanel.current) return
       const maxTagWidth = Math.max(
-        200,
-        Math.min(420, window.innerWidth - treeWidthRef.current - rightWidthRef.current - 220)
+        220,
+        Math.min(760, window.innerWidth - treeWidthRef.current - rightWidthRef.current - 220)
       )
       const desired = window.innerWidth - rightWidthRef.current - moveEvent.clientX
       const newWidth = Math.max(170, Math.min(maxTagWidth, desired))
@@ -512,8 +512,17 @@ export const App: React.FC = () => {
                                 }}
                                 className="flex-1 min-w-0 cursor-pointer"
                               >
-                                <p className="font-medium text-zinc-200 truncate group-hover:text-emerald-400">
-                                  {preset.name}
+                                <p className="font-medium text-zinc-200 truncate group-hover:text-emerald-400 flex items-center gap-1">
+                                  <span
+                                    className={`px-1 py-0 rounded text-[9px] font-mono shrink-0 ${
+                                      (preset.scope || 'file') === 'bookmark'
+                                        ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                                        : 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
+                                    }`}
+                                  >
+                                    {(preset.scope || 'file') === 'bookmark' ? '북마크' : '파일'}
+                                  </span>
+                                  <span className="truncate">{preset.name}</span>
                                 </p>
                                 <p className="text-[10px] text-zinc-500 font-mono">
                                   {assignedCount}개 태그 슬롯 할당
